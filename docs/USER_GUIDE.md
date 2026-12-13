@@ -39,10 +39,10 @@ Desktops without a battery can run it, but there is nothing to show (the icon re
 
 The icon shows two numbers, in watts, with one decimal:
 
-```
- 6,3    ← green: power going INTO the battery
-22,5    ← red:   power being USED
-```
+![Battery Watts in the taskbar](images/tray.png)
+
+- **Green (top):** power going **into** the battery (here 30.9 W).
+- **Red (bottom):** power being **used** (here 17.6 W).
 
 (The decimal separator follows your Windows region settings: `6,3` or `6.3`.)
 
@@ -77,6 +77,8 @@ Windows simply has no reading of the whole laptop's consumption while the charge
 ## 4. Settings
 
 Open them by **double-clicking the icon**, or **right-click → Settings...**. Running `BatteryWatts.exe` again while it is already open also opens the settings.
+
+<img src="images/settings-en.png" alt="Settings window" width="390">
 
 | Option | What it does |
 |---|---|

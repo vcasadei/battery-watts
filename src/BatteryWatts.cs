@@ -24,8 +24,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Shows battery charge and power draw in watts in the Windows tray")]
 [assembly: AssemblyProduct("Battery Watts")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Vitor Casadei - MIT License")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("BatteryWatts.Tests")]
 
 namespace BatteryWatts
@@ -773,6 +773,7 @@ namespace BatteryWatts
             cbLanguage.SelectedIndexChanged += delegate
             {
                 ApplyTexts(Strings.For(Strings.Codes[cbLanguage.SelectedIndex]), cbLanguage.SelectedIndex, cbInterval.SelectedIndex);
+                FitCombos();
             };
 
             btnSave.Click += delegate
@@ -784,6 +785,27 @@ namespace BatteryWatts
                     AlwaysShow = chkAlwaysShow.Checked
                 };
             };
+        }
+
+        // Widen both lists to their longest item. Done after the form has been scaled for the
+        // screen DPI (OnLoad), so the measured pixel width is not scaled a second time.
+        int minComboWidth;
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            minComboWidth = cbLanguage.Width;
+            FitCombos();
+        }
+
+        void FitCombos()
+        {
+            if (minComboWidth == 0) return;   // not loaded yet
+            int w = 0;
+            foreach (ComboBox cb in new[] { cbLanguage, cbInterval })
+                foreach (object item in cb.Items)
+                    w = Math.Max(w, TextRenderer.MeasureText(item.ToString(), cb.Font).Width);
+            w += SystemInformation.VerticalScrollBarWidth + 16;   // drop-down arrow + padding
+            cbLanguage.Width = cbInterval.Width = Math.Max(minComboWidth, w);
         }
 
         bool applying;

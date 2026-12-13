@@ -2,12 +2,13 @@
 
 A tiny Windows tray app that shows, live, **how many watts are going into your laptop battery** and **how many watts are being used**.
 
-```
- 6,3   <- green: watts charging the battery
-22,5   <- red:   watts being used
-```
+![Battery Watts in the Windows 11 taskbar: 30,9 W going into the battery (green) and 17,6 W used by the CPU (red)](docs/images/tray.png)
+
+Green (top): watts charging the battery. Red (bottom): watts being used.
 
 Hover the icon for details (`In: 6.3 W | Out: 22.5 W (CPU only) | 99%`). Double-click it to open **Settings**: language, update interval, start with Windows, always show on the taskbar.
+
+<img src="docs/images/settings-en.png" alt="Settings window" width="390">
 
 - A single ~50 KB `.exe`: no installer, no dependencies, no admin rights.
 - Very light: about 0.01% CPU and 45 MB of RAM, mostly the .NET runtime ([details](docs/TECHNICAL.md#7-resource-usage)).

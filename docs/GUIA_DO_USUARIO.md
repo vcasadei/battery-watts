@@ -39,10 +39,10 @@ Num PC de mesa sem bateria ele abre, mas não há o que mostrar (o ícone fica `
 
 O ícone mostra dois números, em watts, com uma casa decimal:
 
-```
- 6,3    ← verde:    energia ENTRANDO na bateria
-22,5    ← vermelho: energia sendo GASTA
-```
+![Battery Watts na barra de tarefas](images/tray.png)
+
+- **Verde (em cima):** energia **entrando** na bateria (aqui, 30,9 W).
+- **Vermelho (embaixo):** energia sendo **gasta** (aqui, 17,6 W).
 
 Passe o mouse sobre o ícone para ver os mesmos números com a unidade, o que o vermelho está medindo e a carga:
 
@@ -75,6 +75,8 @@ O Windows não mede o consumo do laptop inteiro enquanto o carregador está liga
 ## 4. Configurações
 
 Abra com **dois cliques no ícone**, ou **botão direito → Configurações...**. Abrir o `BatteryWatts.exe` de novo com ele já rodando também abre as configurações.
+
+<img src="images/settings-pt.png" alt="Janela de configurações" width="416">
 
 | Opção | O que faz |
 |---|---|
