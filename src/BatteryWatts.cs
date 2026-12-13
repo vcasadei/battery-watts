@@ -1,0 +1,817 @@
+// Battery Watts - MIT License
+// A Windows tray icon that shows how many watts are going into the battery (green, top)
+// and how many watts are being used (red, bottom).
+//
+//   On battery : red = whole-system draw, reported by the battery itself (exact).
+//   On AC power: red = CPU package power only (RAPL / Windows "Energy Meter"),
+//                because Windows has no whole-system power reading while plugged in.
+//
+// Builds with the C# compiler that ships with Windows (.NET Framework 4.x): see build.ps1.
+
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Text;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("Battery Watts")]
+[assembly: AssemblyDescription("Shows battery charge and power draw in watts in the Windows tray")]
+[assembly: AssemblyProduct("Battery Watts")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 Vitor Casadei - MIT License")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("BatteryWatts.Tests")]
+
+namespace BatteryWatts
+{
+    static class Program
+    {
+        public const string MutexName = "Local\\BatteryWattsTray";
+        public const string ShowSettingsEvent = "Local\\BatteryWattsShowSettings";
+
+        [STAThread]
+        static void Main()
+        {
+            bool createdNew;
+            using (Mutex mutex = new Mutex(true, MutexName, out createdNew))
+            {
+                if (!createdNew)
+                {
+                    // Already running: ask the running copy to open its settings window.
+                    EventWaitHandle ev;
+                    if (EventWaitHandle.TryOpenExisting(ShowSettingsEvent, out ev)) { ev.Set(); ev.Dispose(); }
+                    return;
+                }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new TrayApp());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ texts
+    class Strings
+    {
+        public string Settings, Exit, In, Out, Whole, Cpu, Measuring, NoBattery, Error;
+        public string SettingsTitle, Language, Automatic, StartWithWindows, AlwaysShow, UpdateEvery, Seconds, Save, Cancel, Info;
+
+        public static readonly string[] Codes = { "auto", "en", "pt", "es" };
+        public static readonly string[] NativeNames = { null, "English", "Português", "Español" };
+
+        public static string Resolve(string code)
+        {
+            return Resolve(code, CultureInfo.CurrentUICulture.TwoLetterISOLanguageName);
+        }
+
+        // code: a value from Codes; windowsLanguage: two-letter ISO code of the Windows UI language.
+        public static string Resolve(string code, string windowsLanguage)
+        {
+            if (code == "en" || code == "pt" || code == "es") return code;
+            return (windowsLanguage == "pt" || windowsLanguage == "es") ? windowsLanguage : "en";
+        }
+
+        public static Strings For(string code)
+        {
+            switch (Resolve(code))
+            {
+                case "pt": return new Strings {
+                    Settings = "Configurações...", Exit = "Sair",
+                    In = "Entrando", Out = "Gastando", Whole = "PC inteiro", Cpu = "só CPU", Measuring = "medindo",
+                    NoBattery = "Nenhuma bateria encontrada", Error = "Erro ao ler a bateria",
+                    SettingsTitle = "Battery Watts - Configurações", Language = "Idioma:", Automatic = "Automático (Windows)",
+                    StartWithWindows = "Iniciar com o Windows", AlwaysShow = "Sempre mostrar o ícone na barra de tarefas", UpdateEvery = "Atualizar a cada:", Seconds = "{0} s",
+                    Save = "Salvar", Cancel = "Cancelar",
+                    Info = "Verde (em cima): watts entrando na bateria.\nVermelho (embaixo): watts sendo gastos. Na bateria é o PC inteiro; na tomada é só o processador." };
+                case "es": return new Strings {
+                    Settings = "Configuración...", Exit = "Salir",
+                    In = "Entrando", Out = "Consumo", Whole = "todo el PC", Cpu = "solo CPU", Measuring = "midiendo",
+                    NoBattery = "No se encontró batería", Error = "Error al leer la batería",
+                    SettingsTitle = "Battery Watts - Configuración", Language = "Idioma:", Automatic = "Automático (Windows)",
+                    StartWithWindows = "Iniciar con Windows", AlwaysShow = "Mostrar siempre el icono en la barra de tareas", UpdateEvery = "Actualizar cada:", Seconds = "{0} s",
+                    Save = "Guardar", Cancel = "Cancelar",
+                    Info = "Verde (arriba): vatios que entran en la batería.\nRojo (abajo): vatios consumidos. Con batería es todo el PC; enchufado es solo el procesador." };
+                default: return new Strings {
+                    Settings = "Settings...", Exit = "Exit",
+                    In = "In", Out = "Out", Whole = "whole PC", Cpu = "CPU only", Measuring = "measuring",
+                    NoBattery = "No battery found", Error = "Could not read the battery",
+                    SettingsTitle = "Battery Watts - Settings", Language = "Language:", Automatic = "Automatic (Windows)",
+                    StartWithWindows = "Start with Windows", AlwaysShow = "Always show the icon on the taskbar", UpdateEvery = "Update every:", Seconds = "{0} s",
+                    Save = "Save", Cancel = "Cancel",
+                    Info = "Green (top): watts going into the battery.\nRed (bottom): watts being used. On battery it is the whole PC; plugged in it is the CPU only." };
+            }
+        }
+    }
+
+    // --------------------------------------------------------------- settings
+    class Settings
+    {
+        public string Language = "auto";
+        public int IntervalSeconds = 2;
+        public bool AlwaysShow = true;
+        public static readonly int[] Intervals = { 1, 2, 5, 10 };
+
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string RunValue = "BatteryWatts";
+
+        static string Dir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BatteryWatts"); } }
+        static string FilePath { get { return Path.Combine(Dir, "settings.ini"); } }
+
+        public static Settings Load()
+        {
+            try { if (File.Exists(FilePath)) return Parse(File.ReadAllLines(FilePath)); }
+            catch { }
+            return new Settings();
+        }
+
+        public void Save()
+        {
+            Directory.CreateDirectory(Dir);
+            File.WriteAllLines(FilePath, ToLines());
+        }
+
+        // settings.ini format: one key=value per line. Unknown keys and invalid values are ignored
+        // (the default is kept), so an old or hand-edited file never stops the app from starting.
+        public static Settings Parse(IEnumerable<string> lines)
+        {
+            Settings s = new Settings();
+            foreach (string line in lines)
+            {
+                if (line == null) continue;
+                int i = line.IndexOf('=');
+                if (i < 0) continue;
+                string k = line.Substring(0, i).Trim().ToLowerInvariant(), v = line.Substring(i + 1).Trim();
+                int n;
+                if (k == "language" && Array.IndexOf(Strings.Codes, v) >= 0) s.Language = v;
+                else if (k == "interval" && int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out n) && n >= 1 && n <= 60) s.IntervalSeconds = n;
+                else if (k == "alwaysshow") s.AlwaysShow = v != "0";
+            }
+            return s;
+        }
+
+        public string[] ToLines()
+        {
+            return new[] {
+                "language=" + Language,
+                "interval=" + IntervalSeconds.ToString(CultureInfo.InvariantCulture),
+                "alwaysshow=" + (AlwaysShow ? "1" : "0") };
+        }
+
+        public static bool StartWithWindows
+        {
+            get
+            {
+                using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey))
+                    return k != null && k.GetValue(RunValue) != null;
+            }
+            set
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (value) k.SetValue(RunValue, "\"" + Application.ExecutablePath + "\"");
+                    else k.DeleteValue(RunValue, false);
+                }
+            }
+        }
+
+        // Keeps the startup entry pointing at this exe if the user moved it.
+        public static void RefreshStartupPath()
+        {
+            try { if (StartWithWindows) StartWithWindows = true; } catch { }
+        }
+    }
+
+    // ---------------------------------------------- tray icon always visible
+    // Windows 11 keeps one entry per tray icon in HKCU\Control Panel\NotifyIconSettings;
+    // IsPromoted = 1 shows the icon on the taskbar instead of the ^ overflow menu.
+    // Windows creates the entry the first time the icon appears, so callers retry until it exists.
+    static class TrayVisibility
+    {
+        const string Root = @"Control Panel\NotifyIconSettings";
+
+        public static bool Supported
+        {
+            get { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(Root)) return k != null; }
+        }
+
+        // Returns true if this app's entry was found (and updated if needed).
+        public static bool Apply(bool show)
+        {
+            try
+            {
+                using (RegistryKey root = Registry.CurrentUser.OpenSubKey(Root))
+                {
+                    if (root == null) return false;
+                    bool found = false;
+                    foreach (string name in root.GetSubKeyNames())
+                        using (RegistryKey k = root.OpenSubKey(name, true))
+                        {
+                            string path = k == null ? null : k.GetValue("ExecutablePath") as string;
+                            if (!IsEntryFor(path, Application.ExecutablePath)) continue;
+                            found = true;
+                            object cur = k.GetValue("IsPromoted");
+                            int want = show ? 1 : 0;
+                            if (!(cur is int) || (int)cur != want) k.SetValue("IsPromoted", want, RegistryValueKind.DWord);
+                        }
+                    return found;
+                }
+            }
+            catch { return false; }
+        }
+
+        // Windows may store the path with a known-folder GUID prefix
+        // (e.g. "{GUID}\BatteryWatts\BatteryWatts.exe"), so match on the file name.
+        public static bool IsEntryFor(string registryPath, string exePath)
+        {
+            if (string.IsNullOrEmpty(registryPath) || string.IsNullOrEmpty(exePath)) return false;
+            string exeName = Path.GetFileName(exePath);
+            return string.Equals(registryPath, exePath, StringComparison.OrdinalIgnoreCase)
+                || registryPath.EndsWith("\\" + exeName, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    // ----------------------------------------------------------------- native
+    static class Native
+    {
+        [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct PDH_RAW_COUNTER { public uint CStatus; public uint TsLow; public uint TsHigh; public long FirstValue; public long SecondValue; public uint MultiCount; }
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)] public static extern int PdhOpenQuery(string dataSource, IntPtr userData, out IntPtr query);
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)] public static extern int PdhAddEnglishCounter(IntPtr query, string path, IntPtr userData, out IntPtr counter);
+        [DllImport("pdh.dll")] public static extern int PdhCollectQueryData(IntPtr query);
+        [DllImport("pdh.dll")] public static extern int PdhGetRawCounterValue(IntPtr counter, out uint type, out PDH_RAW_COUNTER value);
+    }
+
+    // ------------------------------------------------- CPU power (RAPL meter)
+    class CpuMeter
+    {
+        IntPtr query, energy, time;
+        bool available;
+        long prevE = -1, prevT = -1;
+
+        public CpuMeter()
+        {
+            try
+            {
+                available = Native.PdhOpenQuery(null, IntPtr.Zero, out query) == 0
+                    && Native.PdhAddEnglishCounter(query, @"\Energy Meter(rapl_package0_pkg)\Energy", IntPtr.Zero, out energy) == 0
+                    && Native.PdhAddEnglishCounter(query, @"\Energy Meter(rapl_package0_pkg)\Time", IntPtr.Zero, out time) == 0;
+            }
+            catch { available = false; }
+        }
+
+        public double? Read()
+        {
+            if (!available) return null;
+            try
+            {
+                if (Native.PdhCollectQueryData(query) != 0) return null;
+                uint type;
+                Native.PDH_RAW_COUNTER e, t;
+                Native.PdhGetRawCounterValue(energy, out type, out e);
+                Native.PdhGetRawCounterValue(time, out type, out t);
+                long pe = prevE, pt = prevT;
+                prevE = e.FirstValue; prevT = t.FirstValue;
+                if (pt < 0) return null;   // first sample: nothing to compare with yet
+                return Watts(pe, pt, e.FirstValue, t.FirstValue);
+            }
+            catch { }
+            return null;
+        }
+
+        // Energy counter is in picowatt-hours, time counter in milliseconds.
+        // 1 pWh = 3.6e-9 J, so W = (dE * 3.6e-9) / (dT / 1000).
+        // Returns null when time did not advance or the energy counter went backwards (reset/overflow).
+        public static double? Watts(long prevEnergy, long prevTime, long energy, long time)
+        {
+            if (time <= prevTime || energy < prevEnergy) return null;
+            return (energy - prevEnergy) * 3.6e-9 / ((time - prevTime) / 1000.0);
+        }
+    }
+
+    // ---------------------------------------------------------------- battery
+    // One battery. Rates in mW, capacities in mWh; -1 = not reported.
+    struct BatteryReading
+    {
+        public bool Online, Charging, Discharging;
+        public long ChargeRate, DischargeRate, Remaining, Full;
+
+        // Battery driver constants (poclass.h / batclass.h).
+        public const uint PowerOnline = 0x1, PowerDischarging = 0x2, PowerCharging = 0x4;
+        public const uint CapSystemBattery = 0x80000000, CapCapacityRelative = 0x40000000;
+        public const uint UnknownCapacity = 0xFFFFFFFF;
+        public const int UnknownRate = unchecked((int)0x80000000);
+
+        // Maps the driver's BATTERY_STATUS + BATTERY_INFORMATION to a reading.
+        // rate: mW, positive = charging, negative = discharging.
+        public static BatteryReading FromDriver(uint powerState, uint capacity, int rate, uint fullCapacity, uint capabilities)
+        {
+            BatteryReading r = new BatteryReading
+            {
+                Online = (powerState & PowerOnline) != 0,
+                Charging = (powerState & PowerCharging) != 0,
+                Discharging = (powerState & PowerDischarging) != 0,
+                ChargeRate = -1, DischargeRate = -1,
+                Remaining = capacity == UnknownCapacity ? -1L : (long)capacity,
+                Full = fullCapacity == UnknownCapacity ? -1L : (long)fullCapacity
+            };
+            if ((capabilities & CapCapacityRelative) != 0)
+            {
+                // Capacity is a percentage and the rate has no unit: keep the % only.
+                r.Full = 100;
+                return r;
+            }
+            if (rate != UnknownRate)
+            {
+                if (rate > 0) r.ChargeRate = rate;
+                else if (rate < 0) r.DischargeRate = -(long)rate;
+                else { r.ChargeRate = 0; r.DischargeRate = 0; }
+            }
+            return r;
+        }
+    }
+
+    class BatteryInfo
+    {
+        public bool Present, Online;
+        public double InW, OutW, Remaining, Full;
+
+        // Firmware reports "unknown" as 0x80000000 / 0xFFFFFFFF (or negative after sign conversion).
+        // Anything outside 0..1,000,000 mW (1 kW) is treated as not reported.
+        public static bool Valid(long value) { return value >= 0 && value < 1000000; }
+
+        // Sums every battery, for laptops that have more than one.
+        public static BatteryInfo Combine(IEnumerable<BatteryReading> readings)
+        {
+            BatteryInfo r = new BatteryInfo();
+            foreach (BatteryReading b in readings)
+            {
+                r.Present = true;
+                if (b.Online) r.Online = true;
+                if (b.Charging && Valid(b.ChargeRate)) r.InW += b.ChargeRate / 1000.0;
+                if (b.Discharging && Valid(b.DischargeRate)) r.OutW += b.DischargeRate / 1000.0;
+                if (Valid(b.Remaining)) r.Remaining += b.Remaining;
+                if (Valid(b.Full)) r.Full += b.Full;
+            }
+            return r;
+        }
+
+        // Charge level in %, or null if capacity is unknown. Clamped to 0..100.
+        public int? Percent
+        {
+            get
+            {
+                if (Full <= 0) return null;
+                return (int)Math.Max(0, Math.Min(100, Math.Round(100 * Remaining / Full)));
+            }
+        }
+
+        public static BatteryInfo Read() { return Combine(BatteryDriver.ReadAll()); }
+    }
+
+    // ------------------------------------------------- battery driver (IOCTL)
+    // Talks to the Windows battery class driver directly, the documented way
+    // ("Enumerating Battery Devices" in the Windows docs). WMI's BatteryStatus is built on the
+    // same driver, but querying it through System.Management leaked ~3.8 KB of native memory
+    // per read on the app's STA thread; this path allocates nothing that outlives a read.
+    static class BatteryDriver
+    {
+        static readonly Guid BatteryClass = new Guid("72631E54-78A4-11D0-BCF7-00AA00B7B32A");
+        const int DIGCF_PRESENT = 0x2, DIGCF_DEVICEINTERFACE = 0x10;
+        const uint IOCTL_BATTERY_QUERY_TAG = 0x294040, IOCTL_BATTERY_QUERY_INFORMATION = 0x294044, IOCTL_BATTERY_QUERY_STATUS = 0x29404C;
+        const uint GENERIC_READ = 0x80000000, GENERIC_WRITE = 0x40000000, FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, OPEN_EXISTING = 3;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct SP_DEVICE_INTERFACE_DATA { public int cbSize; public Guid InterfaceClassGuid; public int Flags; public IntPtr Reserved; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct BATTERY_QUERY_INFORMATION { public uint BatteryTag; public int InformationLevel; public int AtRate; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct BATTERY_INFORMATION
+        {
+            public uint Capabilities; public byte Technology; public byte R1, R2, R3; public uint Chemistry;
+            public uint DesignedCapacity, FullChargedCapacity, DefaultAlert1, DefaultAlert2, CriticalBias, CycleCount;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        struct BATTERY_WAIT_STATUS { public uint BatteryTag, Timeout, PowerState, LowCapacity, HighCapacity; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct BATTERY_STATUS { public uint PowerState, Capacity, Voltage; public int Rate; }
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        static extern IntPtr SetupDiGetClassDevs(ref Guid classGuid, IntPtr enumerator, IntPtr hwnd, int flags);
+        [DllImport("setupapi.dll", SetLastError = true)]
+        static extern bool SetupDiEnumDeviceInterfaces(IntPtr devs, IntPtr devInfo, ref Guid classGuid, int index, ref SP_DEVICE_INTERFACE_DATA data);
+        [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr devs, ref SP_DEVICE_INTERFACE_DATA data, IntPtr detail, int size, out int required, IntPtr devInfo);
+        [DllImport("setupapi.dll")]
+        static extern bool SetupDiDestroyDeviceInfoList(IntPtr devs);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr sec, uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle h, uint code, ref uint inBuf, int inSize, out uint outBuf, int outSize, out int returned, IntPtr overlapped);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle h, uint code, ref BATTERY_QUERY_INFORMATION inBuf, int inSize, out BATTERY_INFORMATION outBuf, int outSize, out int returned, IntPtr overlapped);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle h, uint code, ref BATTERY_WAIT_STATUS inBuf, int inSize, out BATTERY_STATUS outBuf, int outSize, out int returned, IntPtr overlapped);
+
+        // Device paths are cached and re-enumerated once a minute (or after an error), so a
+        // battery added or removed is picked up without enumerating devices every update.
+        static List<string> paths;
+        static DateTime pathsAt = DateTime.MinValue;
+
+        static List<string> EnumeratePaths()
+        {
+            List<string> result = new List<string>();
+            Guid cls = BatteryClass;
+            IntPtr devs = SetupDiGetClassDevs(ref cls, IntPtr.Zero, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+            if (devs == IntPtr.Zero || devs == new IntPtr(-1)) return result;
+            try
+            {
+                for (int i = 0; i < 16; i++)
+                {
+                    SP_DEVICE_INTERFACE_DATA did = new SP_DEVICE_INTERFACE_DATA();
+                    did.cbSize = Marshal.SizeOf(typeof(SP_DEVICE_INTERFACE_DATA));
+                    if (!SetupDiEnumDeviceInterfaces(devs, IntPtr.Zero, ref cls, i, ref did)) break;
+                    int required;
+                    SetupDiGetDeviceInterfaceDetail(devs, ref did, IntPtr.Zero, 0, out required, IntPtr.Zero);
+                    if (required <= 0) continue;
+                    IntPtr buf = Marshal.AllocHGlobal(required);
+                    try
+                    {
+                        // SP_DEVICE_INTERFACE_DETAIL_DATA_W: cbSize is 8 on 64-bit, 6 on 32-bit.
+                        Marshal.WriteInt32(buf, IntPtr.Size == 8 ? 8 : 6);
+                        if (SetupDiGetDeviceInterfaceDetail(devs, ref did, buf, required, out required, IntPtr.Zero))
+                            result.Add(Marshal.PtrToStringUni(new IntPtr(buf.ToInt64() + 4)));
+                    }
+                    finally { Marshal.FreeHGlobal(buf); }
+                }
+            }
+            finally { SetupDiDestroyDeviceInfoList(devs); }
+            return result;
+        }
+
+        public static List<BatteryReading> ReadAll()
+        {
+            if (paths == null || (DateTime.UtcNow - pathsAt).TotalSeconds >= 60)
+            {
+                paths = EnumeratePaths();
+                pathsAt = DateTime.UtcNow;
+            }
+            List<BatteryReading> readings = new List<BatteryReading>();
+            bool failed = false;
+            foreach (string path in paths)
+            {
+                BatteryReading r;
+                bool isSystemBattery;
+                if (!TryRead(path, out r, out isSystemBattery)) failed = true;
+                else if (isSystemBattery) readings.Add(r);
+            }
+            if (failed) pathsAt = DateTime.MinValue;   // re-enumerate next time
+            return readings;
+        }
+
+        static bool TryRead(string path, out BatteryReading reading, out bool isSystemBattery)
+        {
+            reading = new BatteryReading();
+            isSystemBattery = false;
+            using (Microsoft.Win32.SafeHandles.SafeFileHandle h = CreateFile(path, GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero))
+            {
+                if (h.IsInvalid) return false;
+                int ret;
+                uint wait = 0, tag;
+                if (!DeviceIoControl(h, IOCTL_BATTERY_QUERY_TAG, ref wait, 4, out tag, 4, out ret, IntPtr.Zero) || tag == 0) return false;
+
+                BATTERY_QUERY_INFORMATION q = new BATTERY_QUERY_INFORMATION { BatteryTag = tag, InformationLevel = 0 /* BatteryInformation */ };
+                BATTERY_INFORMATION info;
+                if (!DeviceIoControl(h, IOCTL_BATTERY_QUERY_INFORMATION, ref q, Marshal.SizeOf(q), out info, Marshal.SizeOf(typeof(BATTERY_INFORMATION)), out ret, IntPtr.Zero)) return false;
+                if ((info.Capabilities & BatteryReading.CapSystemBattery) == 0) return true;   // e.g. a UPS, not the laptop's battery
+                isSystemBattery = true;
+
+                BATTERY_WAIT_STATUS ws = new BATTERY_WAIT_STATUS { BatteryTag = tag };
+                BATTERY_STATUS st;
+                if (!DeviceIoControl(h, IOCTL_BATTERY_QUERY_STATUS, ref ws, Marshal.SizeOf(ws), out st, Marshal.SizeOf(typeof(BATTERY_STATUS)), out ret, IntPtr.Zero)) return false;
+
+                reading = BatteryReading.FromDriver(st.PowerState, st.Capacity, st.Rate, info.FullChargedCapacity, info.Capabilities);
+                return true;
+            }
+        }
+    }
+
+    // ----------------------------------------------------- what the icon shows
+    // Pure decision logic: no Windows APIs, so it is fully unit-tested.
+    class TrayDisplay
+    {
+        public static readonly Color Green = Color.FromArgb(60, 220, 90);
+        public static readonly Color Red = Color.FromArgb(255, 80, 80);
+        public static readonly Color Gray = Color.Silver;
+        public const int TooltipMax = 63;   // NotifyIcon.Text limit on .NET Framework
+
+        public string Top, Bottom, Tooltip;
+        public Color TopColor, BottomColor;
+        public bool BottomIsWholePc;        // true: red = whole-system draw; false: CPU only / unknown
+
+        public static string Watts(double w, CultureInfo culture) { return w.ToString("N1", culture); }
+
+        public static string FitTooltip(string text)
+        {
+            if (text == null) return "";
+            return text.Length > TooltipMax ? text.Substring(0, TooltipMax) : text;
+        }
+
+        public static TrayDisplay Compose(BatteryInfo b, double? cpuWatts, Strings t, CultureInfo culture)
+        {
+            TrayDisplay d = new TrayDisplay();
+            if (b == null || !b.Present)
+            {
+                d.Top = d.Bottom = "--";
+                d.TopColor = d.BottomColor = Gray;
+                d.Tooltip = FitTooltip(t.NoBattery);
+                return d;
+            }
+
+            string label;
+            if (!b.Online && b.OutW > 0) { d.Bottom = Watts(b.OutW, culture); label = t.Whole; d.BottomIsWholePc = true; }
+            else if (cpuWatts.HasValue && cpuWatts.Value >= 0) { d.Bottom = Watts(cpuWatts.Value, culture); label = t.Cpu; }
+            else { d.Bottom = "--"; label = t.Measuring; }
+
+            d.Top = Watts(b.InW, culture);
+            d.TopColor = Green;
+            d.BottomColor = Red;
+            int? pct = b.Percent;
+            d.Tooltip = FitTooltip(string.Format("{0}: {1} W | {2}: {3} W ({4}) | {5}%",
+                t.In, d.Top, t.Out, d.Bottom, label, pct.HasValue ? pct.Value.ToString(CultureInfo.InvariantCulture) : "?"));
+            return d;
+        }
+
+        public static TrayDisplay ErrorState(Strings t)
+        {
+            return new TrayDisplay { Top = "?", Bottom = "?", TopColor = Green, BottomColor = Red, Tooltip = FitTooltip(t.Error) };
+        }
+    }
+
+    // ------------------------------------------------------------ icon pixels
+    static class IconRenderer
+    {
+        public const int Size = 32;
+        public const int MaxTextWidth = 31;
+
+        // Two lines of text, each in a 32x16 band. Caller disposes the bitmap.
+        public static Bitmap Render(string top, Color topColor, string bottom, Color bottomColor)
+        {
+            Bitmap bmp = new Bitmap(Size, Size);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.Clear(Color.Transparent);
+                DrawFit(g, top, topColor, 0);
+                DrawFit(g, bottom, bottomColor, Size / 2);
+            }
+            return bmp;
+        }
+
+        // Largest font size (17 px down to 8 px) at which the text fits the icon width.
+        public static int FitFontSize(Graphics g, string text)
+        {
+            for (int size = 17; size > 8; size--)
+                using (Font f = new Font("Segoe UI", size, FontStyle.Bold, GraphicsUnit.Pixel))
+                    if (g.MeasureString(text, f, 100, StringFormat.GenericTypographic).Width <= MaxTextWidth) return size;
+            return 8;
+        }
+
+        static void DrawFit(Graphics g, string text, Color color, float top)
+        {
+            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            using (SolidBrush brush = new SolidBrush(color))
+            using (Font font = new Font("Segoe UI", FitFontSize(g, text), FontStyle.Bold, GraphicsUnit.Pixel))
+                g.DrawString(text, font, brush, new RectangleF(-2, top, Size + 4, Size / 2), sf);
+        }
+    }
+
+    // ------------------------------------------------------------------- tray
+    class TrayApp : ApplicationContext
+    {
+        readonly NotifyIcon tray = new NotifyIcon();
+        readonly ContextMenuStrip menu = new ContextMenuStrip();
+        readonly ToolStripMenuItem miSettings = new ToolStripMenuItem();
+        readonly ToolStripMenuItem miExit = new ToolStripMenuItem();
+        readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+        readonly CpuMeter cpu = new CpuMeter();
+        readonly Control invoker = new Control();
+        Settings settings;
+        Strings T;
+        IntPtr iconHandle = IntPtr.Zero;
+        Icon currentIcon;
+        SettingsForm openForm;
+
+        public TrayApp()
+        {
+            settings = Settings.Load();
+            T = Strings.For(settings.Language);
+            Settings.RefreshStartupPath();
+
+            miSettings.Click += delegate { ShowSettings(); };
+            miExit.Click += delegate { ExitThread(); };
+            menu.Items.Add(miSettings);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(miExit);
+            tray.ContextMenuStrip = menu;
+            tray.DoubleClick += delegate { ShowSettings(); };
+            tray.Visible = true;
+            ApplyTexts();
+
+            timer.Interval = settings.IntervalSeconds * 1000;
+            timer.Tick += delegate { UpdateTray(); };
+            cpu.Read();   // first sample, so the next one can compute watts
+            UpdateTray();
+            timer.Start();
+
+            // Apply "always show on taskbar" once Windows has registered the icon.
+            if (TrayVisibility.Supported)
+            {
+                int tries = 0;
+                System.Windows.Forms.Timer vis = new System.Windows.Forms.Timer { Interval = 2000 };
+                vis.Tick += delegate
+                {
+                    if (TrayVisibility.Apply(settings.AlwaysShow) || ++tries >= 30) { vis.Stop(); vis.Dispose(); }
+                };
+                vis.Start();
+            }
+
+            // A second launch of the exe signals this event: open settings.
+            invoker.CreateControl();
+            IntPtr forceHandle = invoker.Handle;
+            EventWaitHandle ev = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowSettingsEvent);
+            Thread listener = new Thread(delegate ()
+            {
+                while (ev.WaitOne())
+                    try { invoker.BeginInvoke(new MethodInvoker(ShowSettings)); } catch { }
+            });
+            listener.IsBackground = true;
+            listener.Start();
+        }
+
+        void ApplyTexts()
+        {
+            miSettings.Text = T.Settings;
+            miExit.Text = T.Exit;
+        }
+
+        void ShowSettings()
+        {
+            if (openForm != null && !openForm.IsDisposed) { openForm.Activate(); return; }
+            using (openForm = new SettingsForm(settings))
+            {
+                if (openForm.ShowDialog() == DialogResult.OK)
+                {
+                    settings = openForm.Result;
+                    try { settings.Save(); } catch { }
+                    try { Settings.StartWithWindows = openForm.StartWithWindows; } catch { }
+                    TrayVisibility.Apply(settings.AlwaysShow);
+                    T = Strings.For(settings.Language);
+                    ApplyTexts();
+                    timer.Interval = settings.IntervalSeconds * 1000;
+                    UpdateTray();
+                }
+            }
+            openForm = null;
+        }
+
+        void UpdateTray()
+        {
+            TrayDisplay d;
+            try { d = TrayDisplay.Compose(BatteryInfo.Read(), cpu.Read(), T, CultureInfo.CurrentCulture); }
+            catch { d = TrayDisplay.ErrorState(T); }
+            SetIcon(d);
+            tray.Text = d.Tooltip;
+        }
+
+        void SetIcon(TrayDisplay d)
+        {
+            IntPtr h;
+            using (Bitmap bmp = IconRenderer.Render(d.Top, d.TopColor, d.Bottom, d.BottomColor))
+                h = bmp.GetHicon();
+            Icon icon = Icon.FromHandle(h);
+            tray.Icon = icon;
+            if (currentIcon != null) currentIcon.Dispose();
+            if (iconHandle != IntPtr.Zero) Native.DestroyIcon(iconHandle);
+            currentIcon = icon;
+            iconHandle = h;
+        }
+
+        protected override void ExitThreadCore()
+        {
+            timer.Stop();
+            tray.Visible = false;
+            tray.Dispose();
+            if (currentIcon != null) currentIcon.Dispose();
+            if (iconHandle != IntPtr.Zero) Native.DestroyIcon(iconHandle);
+            base.ExitThreadCore();
+        }
+    }
+
+    // ---------------------------------------------------------- settings form
+    class SettingsForm : Form
+    {
+        readonly Label lblLanguage = new Label(), lblInterval = new Label(), lblInfo = new Label();
+        readonly ComboBox cbLanguage = new ComboBox(), cbInterval = new ComboBox();
+        readonly CheckBox chkStartup = new CheckBox(), chkAlwaysShow = new CheckBox();
+        readonly Button btnSave = new Button(), btnCancel = new Button();
+
+        public Settings Result { get; private set; }
+        public bool StartWithWindows { get { return chkStartup.Checked; } }
+
+        public SettingsForm(Settings current)
+        {
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false; MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            Padding = new Padding(12);
+            Font = SystemFonts.MessageBoxFont;
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            cbLanguage.DropDownStyle = ComboBoxStyle.DropDownList;
+            cbInterval.DropDownStyle = ComboBoxStyle.DropDownList;
+            cbLanguage.Width = 200; cbInterval.Width = 200;
+            lblLanguage.AutoSize = true; lblInterval.AutoSize = true;
+            lblLanguage.Anchor = AnchorStyles.Left; lblInterval.Anchor = AnchorStyles.Left;
+            chkStartup.AutoSize = true;
+            chkAlwaysShow.AutoSize = true;
+            chkAlwaysShow.Visible = TrayVisibility.Supported;   // Windows 11 only
+            lblInfo.AutoSize = true; lblInfo.MaximumSize = new Size(360, 0);
+            lblInfo.ForeColor = SystemColors.GrayText;
+            lblInfo.Margin = new Padding(3, 12, 3, 3);
+            btnSave.AutoSize = true; btnCancel.AutoSize = true;
+            btnSave.DialogResult = DialogResult.OK; btnCancel.DialogResult = DialogResult.Cancel;
+            AcceptButton = btnSave; CancelButton = btnCancel;
+
+            TableLayoutPanel grid = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, Dock = DockStyle.Fill };
+            grid.Controls.Add(lblLanguage, 0, 0); grid.Controls.Add(cbLanguage, 1, 0);
+            grid.Controls.Add(lblInterval, 0, 1); grid.Controls.Add(cbInterval, 1, 1);
+            grid.Controls.Add(chkStartup, 0, 2); grid.SetColumnSpan(chkStartup, 2);
+            grid.Controls.Add(chkAlwaysShow, 0, 3); grid.SetColumnSpan(chkAlwaysShow, 2);
+            grid.Controls.Add(lblInfo, 0, 4); grid.SetColumnSpan(lblInfo, 2);
+            FlowLayoutPanel buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 8, 0, 0) };
+            buttons.Controls.Add(btnCancel); buttons.Controls.Add(btnSave);
+            grid.Controls.Add(buttons, 0, 5); grid.SetColumnSpan(buttons, 2);
+            Controls.Add(grid);
+
+            chkStartup.Checked = Settings.StartWithWindows;
+            chkAlwaysShow.Checked = current.AlwaysShow;
+            int langIndex = Math.Max(0, Array.IndexOf(Strings.Codes, current.Language));
+            int intervalIndex = Math.Max(0, Array.IndexOf(Settings.Intervals, current.IntervalSeconds));
+            ApplyTexts(Strings.For(current.Language), langIndex, intervalIndex);
+
+            // Preview the chosen language right away.
+            cbLanguage.SelectedIndexChanged += delegate
+            {
+                ApplyTexts(Strings.For(Strings.Codes[cbLanguage.SelectedIndex]), cbLanguage.SelectedIndex, cbInterval.SelectedIndex);
+            };
+
+            btnSave.Click += delegate
+            {
+                Result = new Settings
+                {
+                    Language = Strings.Codes[Math.Max(0, cbLanguage.SelectedIndex)],
+                    IntervalSeconds = Settings.Intervals[Math.Max(0, cbInterval.SelectedIndex)],
+                    AlwaysShow = chkAlwaysShow.Checked
+                };
+            };
+        }
+
+        bool applying;
+        void ApplyTexts(Strings t, int langIndex, int intervalIndex)
+        {
+            if (applying) return;
+            applying = true;
+            Text = t.SettingsTitle;
+            lblLanguage.Text = t.Language;
+            lblInterval.Text = t.UpdateEvery;
+            chkStartup.Text = t.StartWithWindows;
+            chkAlwaysShow.Text = t.AlwaysShow;
+            lblInfo.Text = t.Info;
+            btnSave.Text = t.Save;
+            btnCancel.Text = t.Cancel;
+
+            cbLanguage.BeginUpdate();
+            cbLanguage.Items.Clear();
+            for (int i = 0; i < Strings.Codes.Length; i++) cbLanguage.Items.Add(i == 0 ? t.Automatic : Strings.NativeNames[i]);
+            cbLanguage.SelectedIndex = langIndex;
+            cbLanguage.EndUpdate();
+
+            cbInterval.BeginUpdate();
+            cbInterval.Items.Clear();
+            foreach (int s in Settings.Intervals) cbInterval.Items.Add(string.Format(t.Seconds, s));
+            cbInterval.SelectedIndex = intervalIndex < 0 ? 1 : intervalIndex;
+            cbInterval.EndUpdate();
+            applying = false;
+        }
+    }
+}
