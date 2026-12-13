@@ -1,4 +1,4 @@
-﻿// Battery Watts - tests
+// Battery Watts - tests
 // A tiny self-contained test runner (no NuGet packages), built by test.ps1 with the
 // C# compiler that ships with Windows. It references BatteryWatts.exe and reaches its
 // internal classes through [InternalsVisibleTo("BatteryWatts.Tests")].
@@ -16,6 +16,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Windows.Forms;
 using BatteryWatts;
 
 namespace BatteryWatts.Tests
@@ -78,6 +79,8 @@ namespace BatteryWatts.Tests
                     }
                 }
             }
+            // TestEnv deletes its own keys; remove the (now empty) parent too.
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\BatteryWatts.Tests", false);
             Console.WriteLine();
             Console.WriteLine("{0} passed, {1} failed, {2} skipped", pass, fail, skip);
             return fail == 0 ? 0 : 1;
@@ -450,8 +453,539 @@ namespace BatteryWatts.Tests
             {
                 int small = IconRenderer.FitFontSize(g, "0,0"), big = IconRenderer.FitFontSize(g, "999,9");
                 Assert.True(big < small, "999,9 (" + big + "px) smaller than 0,0 (" + small + "px)");
+                Assert.Equal(8, IconRenderer.FitFontSize(g, "8888888888"), "never smaller than 8 px");
                 using (Font f = new Font("Segoe UI", big, FontStyle.Bold, GraphicsUnit.Pixel))
                     Assert.True(g.MeasureString("999,9", f, 100, StringFormat.GenericTypographic).Width <= IconRenderer.MaxTextWidth, "fits");
+            }
+        }
+    }
+
+    // ===================================================== environment-bound units
+    // These exercise the code that touches files, the registry, PDH, device enumeration and
+    // Windows Forms. They never touch the real settings: AppPaths points at a temp folder and
+    // at HKCU\Software\BatteryWatts.Tests\<guid>, both deleted afterwards.
+
+    sealed class TestEnv : IDisposable
+    {
+        const string TestRoot = @"Software\BatteryWatts.Tests";
+        readonly string oldDir = AppPaths.SettingsDir, oldExe = AppPaths.ExePath;
+        readonly Microsoft.Win32.RegistryKey oldHive = AppPaths.UserHive;
+        public readonly string Dir, KeyName;
+        public readonly Microsoft.Win32.RegistryKey Hive;
+
+        public TestEnv()
+        {
+            Dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "BatteryWatts.Tests." + Guid.NewGuid().ToString("N"));
+            KeyName = TestRoot + @"\" + Guid.NewGuid().ToString("N");
+            Hive = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(KeyName);
+            AppPaths.SettingsDir = Dir;
+            AppPaths.UserHive = Hive;
+            AppPaths.ExePath = System.Reflection.Assembly.GetExecutingAssembly().Location;   // a real exe with an icon
+        }
+
+        // Adds a Windows 11 tray-icon entry, like Explorer does.
+        public Microsoft.Win32.RegistryKey AddTrayEntry(string id, string exePath)
+        {
+            Microsoft.Win32.RegistryKey k = Hive.CreateSubKey(TrayVisibility.Root + @"\" + id);
+            k.SetValue("ExecutablePath", exePath);
+            return k;
+        }
+
+        public void Dispose()
+        {
+            AppPaths.SettingsDir = oldDir; AppPaths.UserHive = oldHive; AppPaths.ExePath = oldExe;
+            Hive.Dispose();
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(KeyName, false);
+            if (System.IO.Directory.Exists(Dir)) System.IO.Directory.Delete(Dir, true);
+        }
+    }
+
+    static class SettingsStorageTests
+    {
+        [Test] public static void Load_without_a_file_gives_defaults()
+        {
+            using (new TestEnv())
+            {
+                Settings s = Settings.Load();
+                Assert.Equal("auto", s.Language, "language");
+                Assert.Equal(2, s.IntervalSeconds, "interval");
+            }
+        }
+        [Test] public static void Save_creates_the_folder_and_Load_reads_it_back()
+        {
+            using (TestEnv env = new TestEnv())
+            {
+                new Settings { Language = "es", IntervalSeconds = 5, AlwaysShow = false }.Save();
+                Assert.True(System.IO.File.Exists(System.IO.Path.Combine(env.Dir, "settings.ini")), "file written");
+                Settings s = Settings.Load();
+                Assert.Equal("es", s.Language, "language");
+                Assert.Equal(5, s.IntervalSeconds, "interval");
+                Assert.False(s.AlwaysShow, "always show");
+            }
+        }
+        [Test] public static void Load_of_a_locked_file_gives_defaults()
+        {
+            using (new TestEnv())
+            {
+                new Settings { Language = "pt" }.Save();
+                using (new System.IO.FileStream(Settings.FilePath, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.None))
+                    Assert.Equal("auto", Settings.Load().Language, "defaults while locked");
+            }
+        }
+        [Test] public static void Start_with_Windows_writes_and_removes_the_quoted_exe_path()
+        {
+            using (TestEnv env = new TestEnv())
+            {
+                Assert.False(Settings.StartWithWindows, "off by default");
+                Settings.StartWithWindows = true;
+                Assert.True(Settings.StartWithWindows, "on");
+                using (Microsoft.Win32.RegistryKey run = env.Hive.OpenSubKey(Settings.RunKey))
+                    Assert.Equal("\"" + AppPaths.ExePath + "\"", (string)run.GetValue(Settings.RunValue), "value");
+                Settings.StartWithWindows = false;
+                Assert.False(Settings.StartWithWindows, "off again");
+                Settings.StartWithWindows = false;   // removing twice is harmless
+            }
+        }
+        [Test] public static void Refresh_points_startup_at_the_moved_exe_only_when_enabled()
+        {
+            using (TestEnv env = new TestEnv())
+            {
+                Settings.RefreshStartupPath();
+                Assert.False(Settings.StartWithWindows, "not enabled by a refresh");
+                Settings.StartWithWindows = true;
+                AppPaths.ExePath = @"D:\Moved\BatteryWatts.exe";
+                Settings.RefreshStartupPath();
+                using (Microsoft.Win32.RegistryKey run = env.Hive.OpenSubKey(Settings.RunKey))
+                    Assert.Equal("\"D:\\Moved\\BatteryWatts.exe\"", (string)run.GetValue(Settings.RunValue), "updated path");
+            }
+        }
+    }
+
+    static class TrayVisibilityRegistryTests
+    {
+        [Test] public static void Not_supported_without_the_windows_11_key()
+        {
+            using (new TestEnv())
+            {
+                Assert.False(TrayVisibility.Supported, "supported");
+                Assert.False(TrayVisibility.Apply(true), "apply finds nothing");
+                Assert.False(TrayVisibility.TryApply(true), "tryapply finds nothing");
+            }
+        }
+        [Test] public static void Promotes_and_demotes_only_this_apps_entry()
+        {
+            using (TestEnv env = new TestEnv())
+            {
+                Microsoft.Win32.RegistryKey other = env.AddTrayEntry("1", @"C:\Windows\explorer.exe");
+                Microsoft.Win32.RegistryKey mine = env.AddTrayEntry("2", AppPaths.ExePath);
+                Assert.True(TrayVisibility.Supported, "supported");
+                Assert.True(TrayVisibility.Apply(true), "found");
+                Assert.Equal(1, (int)mine.GetValue("IsPromoted"), "promoted");
+                Assert.True(other.GetValue("IsPromoted") == null, "other app untouched");
+                Assert.True(TrayVisibility.TryApply(true), "already promoted: still found");
+                Assert.True(TrayVisibility.Apply(false), "demote");
+                Assert.Equal(0, (int)mine.GetValue("IsPromoted"), "demoted");
+                other.Dispose(); mine.Dispose();
+            }
+        }
+        [Test] public static void Registry_errors_never_reach_the_caller()
+        {
+            using (TestEnv env = new TestEnv())
+            using (Microsoft.Win32.RegistryKey mine = env.AddTrayEntry("mine", AppPaths.ExePath))
+            {
+                string me = System.Security.Principal.WindowsIdentity.GetCurrent().Name;
+                System.Security.AccessControl.RegistryAccessRule deny = new System.Security.AccessControl.RegistryAccessRule(
+                    me, System.Security.AccessControl.RegistryRights.SetValue, System.Security.AccessControl.AccessControlType.Deny);
+                System.Security.AccessControl.RegistrySecurity sec = mine.GetAccessControl();
+                sec.AddAccessRule(deny);
+                mine.SetAccessControl(sec);
+                try
+                {
+                    Assert.False(TrayVisibility.TryApply(true), "access denied is swallowed");
+                }
+                finally
+                {
+                    sec.RemoveAccessRule(deny);
+                    mine.SetAccessControl(sec);
+                }
+            }
+        }
+        [Test] public static void Root_without_this_app_returns_false()
+        {
+            using (TestEnv env = new TestEnv())
+            {
+                env.AddTrayEntry("1", @"C:\Windows\explorer.exe").Dispose();
+                Assert.False(TrayVisibility.Apply(true), "not found");
+            }
+        }
+    }
+
+    static class CpuMeterPlumbingTests
+    {
+        [Test] public static void Missing_counter_means_unavailable()
+        {
+            CpuMeter m = new CpuMeter(@"\No Such Counter Set(x)\Nothing", @"\No Such Counter Set(x)\Nothing");
+            Assert.False(m.Available, "available");
+            Assert.True(m.Read() == null, "read");
+        }
+        [Test] public static void Reads_through_pdh_with_counters_every_machine_has()
+        {
+            // Two monotonically increasing counters stand in for RAPL energy and time.
+            CpuMeter m = new CpuMeter(@"\System\Context Switches/sec", @"\System\System Calls/sec");
+            Assert.True(m.Available, "available");
+            Assert.True(m.Read() == null, "first sample has nothing to compare with");
+            Thread.Sleep(300);
+            Assert.True(m.Read().HasValue, "second sample gives a value");
+        }
+        [Test] public static void Default_meter_constructs_on_any_machine()
+        {
+            CpuMeter m = new CpuMeter();
+            m.Read();   // null without RAPL; a number with it. Must not throw either way.
+        }
+    }
+
+    static class BatteryDriverTests
+    {
+        static readonly Guid DiskInterface = new Guid("53F56307-B6BF-11D0-94F2-00A0C91EFB8B");
+
+        static BatteryReading Sys(long rate) { return new BatteryReading { Online = true, Charging = true, ChargeRate = rate, Remaining = 1, Full = 2 }; }
+
+        [Test] public static void Keeps_system_batteries_skips_others_and_retries_after_errors()
+        {
+            BatteryDriver.ResetCache();
+            int enumerations = 0;
+            Func<List<string>> enumerate = delegate { enumerations++; return new List<string> { "ok", "ups", "broken" }; };
+            BatteryDriver.DeviceReader read = delegate (string p, out BatteryReading r, out bool system)
+            {
+                r = Sys(5000); system = p == "ok";
+                return p != "broken";
+            };
+            List<BatteryReading> got = BatteryDriver.ReadAll(enumerate, read);
+            Assert.Equal(1, got.Count, "only the system battery");
+            BatteryDriver.ReadAll(enumerate, read);
+            Assert.Equal(2, enumerations, "a failed read forces a new enumeration");
+            BatteryDriver.ResetCache();
+        }
+        [Test] public static void Paths_are_cached_while_reads_succeed()
+        {
+            BatteryDriver.ResetCache();
+            int enumerations = 0;
+            Func<List<string>> enumerate = delegate { enumerations++; return new List<string> { "ok" }; };
+            BatteryDriver.DeviceReader read = delegate (string p, out BatteryReading r, out bool system) { r = Sys(1); system = true; return true; };
+            BatteryDriver.ReadAll(enumerate, read);
+            BatteryDriver.ReadAll(enumerate, read);
+            Assert.Equal(1, enumerations, "enumerated once");
+            BatteryDriver.ResetCache();
+        }
+        [Test] public static void Enumerates_device_interfaces()
+        {
+            Assert.True(BatteryDriver.EnumeratePaths(DiskInterface).Count > 0, "every machine has a disk");
+            Assert.Equal(0, BatteryDriver.EnumeratePaths(Guid.NewGuid()).Count, "unknown class");
+        }
+        [Test] public static void Reading_a_device_that_is_not_a_battery_fails_cleanly()
+        {
+            BatteryReading r; bool system;
+            Assert.False(BatteryDriver.TryRead(@"\\.\NoSuchDevice", out r, out system), "missing device");
+            Assert.False(BatteryDriver.TryRead(BatteryDriver.EnumeratePaths(DiskInterface)[0], out r, out system), "a disk has no battery tag");
+            Assert.False(system, "not a system battery");
+        }
+        [Test] public static void ReadAll_and_Read_work_on_any_machine()
+        {
+            BatteryDriver.ResetCache();
+            BatteryInfo b = BatteryInfo.Read();   // no battery on CI: not present; laptop: present
+            Assert.True(b != null, "info");
+            Assert.True(new SystemPowerSource().ReadBattery() != null, "system source");
+            BatteryDriver.ResetCache();
+        }
+    }
+
+    class FakePower : IPowerSource
+    {
+        public BatteryInfo Battery = new BatteryInfo { Present = true, Online = true, InW = 6.3, Remaining = 50, Full = 100 };
+        public double? Cpu = 12.5;
+        public bool Throw;
+        public BatteryInfo ReadBattery() { if (Throw) throw new InvalidOperationException("boom"); return Battery; }
+        public double? ReadCpu() { return Cpu; }
+    }
+
+    static class ProgramTests
+    {
+        static string Unique(string kind) { return @"Local\BatteryWatts.Tests." + kind + "." + Guid.NewGuid().ToString("N"); }
+
+        [Test] public static void Signal_returns_false_when_nothing_is_running()
+        {
+            Assert.False(BatteryWatts.Program.SignalRunningInstance(Unique("event")), "no listener");
+        }
+        [Test] public static void Second_launch_signals_the_running_copy_and_exits()
+        {
+            string mutex = Unique("mutex"), evName = Unique("event");
+            using (EventWaitHandle ev = new EventWaitHandle(false, EventResetMode.AutoReset, evName))
+            using (Mutex running = new Mutex(true, mutex))
+            {
+                bool started = BatteryWatts.Program.Run(mutex, evName, delegate { throw new Exception("must not start"); });
+                Assert.False(started, "did not start");
+                Assert.True(ev.WaitOne(0), "running copy was signalled");
+            }
+        }
+        [Test] public static void First_launch_runs_the_app_until_it_exits()
+        {
+            bool created = false;
+            bool started = BatteryWatts.Program.Run(Unique("mutex"), Unique("event"), delegate
+            {
+                created = true;
+                ApplicationContext ctx = new ApplicationContext();
+                System.Windows.Forms.Timer t = new System.Windows.Forms.Timer { Interval = 10 };
+                t.Tick += delegate { t.Stop(); ctx.ExitThread(); };
+                t.Start();
+                return ctx;
+            });
+            Assert.True(started && created, "ran");
+        }
+    }
+
+    static class TrayAppTests
+    {
+        static TrayApp NewApp(FakePower p, string evName) { return new TrayApp(p, evName, 10); }
+        static string Unique() { return @"Local\BatteryWatts.Tests.event." + Guid.NewGuid().ToString("N"); }
+
+        static void Raise(object target, string method)
+        {
+            target.GetType().GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance).Invoke(target, new object[] { EventArgs.Empty });
+        }
+
+        [Test] public static void Starts_with_saved_language_and_shows_readings()
+        {
+            using (new TestEnv())
+            {
+                new Settings { Language = "pt", IntervalSeconds = 5 }.Save();
+                TrayApp app = NewApp(new FakePower(), Unique());
+                try
+                {
+                    Assert.Equal("Sair", app.miExit.Text, "menu language");
+                    Assert.Equal(5000, app.timer.Interval, "interval");
+                    Assert.True(app.tray.Visible, "icon shown");
+                    Assert.True(app.tray.Icon != null, "icon drawn");
+                    Assert.Equal(TrayDisplay.Watts(12.5, CultureInfo.CurrentCulture), app.lastDisplay.Bottom, "cpu number shown");
+                    Assert.Equal(TrayDisplay.Watts(6.3, CultureInfo.CurrentCulture), app.lastDisplay.Top, "charge number shown");
+                }
+                finally { app.ExitThread(); }
+            }
+        }
+        [Test] public static void A_failing_reading_shows_question_marks()
+        {
+            using (new TestEnv())
+            {
+                FakePower p = new FakePower();
+                TrayApp app = NewApp(p, Unique());
+                try
+                {
+                    p.Throw = true;
+                    app.UpdateTray();
+                    Assert.Equal("?", app.lastDisplay.Top, "error state");
+                    Raise(app.timer, "OnTick");   // the timer path does the same
+                    Assert.Equal("?", app.lastDisplay.Top, "error state from timer");
+                }
+                finally { app.ExitThread(); }
+            }
+        }
+        [Test] public static void Applying_settings_saves_them_and_updates_everything()
+        {
+            using (TestEnv env = new TestEnv())
+            {
+                TrayApp app = NewApp(new FakePower(), Unique());
+                try
+                {
+                    app.Apply(new Settings { Language = "es", IntervalSeconds = 10, AlwaysShow = false }, true);
+                    Assert.Equal("Salir", app.miExit.Text, "menu language");
+                    Assert.Equal(10000, app.timer.Interval, "interval");
+                    Assert.Equal("es", Settings.Load().Language, "saved");
+                    Assert.True(Settings.StartWithWindows, "startup enabled");
+                }
+                finally { app.ExitThread(); }
+            }
+        }
+        [Test] public static void Applying_still_works_when_the_settings_cannot_be_saved()
+        {
+            using (TestEnv env = new TestEnv())
+            {
+                TrayApp app = NewApp(new FakePower(), Unique());
+                try
+                {
+                    System.IO.File.WriteAllText(env.Dir + ".blocker", "");
+                    AppPaths.SettingsDir = env.Dir + ".blocker";   // a file where the folder should be
+                    app.Apply(new Settings { Language = "en" }, false);
+                    Assert.Equal("Exit", app.miExit.Text, "applied anyway");
+                    System.IO.File.Delete(env.Dir + ".blocker");
+                }
+                finally { app.ExitThread(); }
+            }
+        }
+        [Test] public static void Settings_window_OK_applies_and_Cancel_does_not()
+        {
+            using (new TestEnv())
+            {
+                TrayApp app = NewApp(new FakePower(), Unique());
+                try
+                {
+                    app.ShowDialog = delegate (SettingsForm f)
+                    {
+                        app.ShowSettings();   // a second request while open just activates it
+                        f.Show();
+                        f.cbLanguage.SelectedIndex = 2;   // Português
+                        f.cbInterval.SelectedIndex = 0;   // 1 s
+                        f.btnSave.PerformClick();
+                        return DialogResult.OK;
+                    };
+                    app.miSettings.PerformClick();
+                    Assert.Equal("Sair", app.miExit.Text, "applied");
+                    Assert.Equal(1000, app.timer.Interval, "interval");
+                    Assert.True(app.openForm == null, "form released");
+
+                    app.ShowDialog = delegate (SettingsForm f) { f.cbLanguage.SelectedIndex = 1; return DialogResult.Cancel; };
+                    Raise(app.tray, "OnDoubleClick");
+                    Assert.Equal("Sair", app.miExit.Text, "cancel changes nothing");
+                }
+                finally { app.ExitThread(); }
+            }
+        }
+        [Test] public static void Second_launch_opens_the_settings_window()
+        {
+            using (new TestEnv())
+            {
+                string evName = Unique();
+                TrayApp app = NewApp(new FakePower(), evName);
+                try
+                {
+                    bool opened = false;
+                    app.ShowDialog = delegate { opened = true; return DialogResult.Cancel; };
+                    Assert.True(BatteryWatts.Program.SignalRunningInstance(evName), "signalled");
+                    DateTime until = DateTime.UtcNow.AddSeconds(5);
+                    while (!opened && DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(10); }
+                    Assert.True(opened, "settings opened by the second launch");
+                }
+                finally { app.ExitThread(); }
+            }
+        }
+        [Test] public static void Taskbar_visibility_is_applied_when_windows_registers_the_icon()
+        {
+            using (TestEnv env = new TestEnv())
+            {
+                env.AddTrayEntry("other", @"C:\Windows\explorer.exe").Dispose();   // Windows 11 key exists
+                TrayApp app = NewApp(new FakePower(), Unique());
+                try
+                {
+                    Assert.True(app.visibilityTimer.Enabled, "waiting for the entry");
+                    app.RetryVisibility();
+                    Assert.True(app.visibilityTimer.Enabled, "still waiting");
+                    Microsoft.Win32.RegistryKey mine = env.AddTrayEntry("mine", AppPaths.ExePath);
+                    Raise(app.visibilityTimer, "OnTick");
+                    Assert.False(app.visibilityTimer.Enabled, "done");
+                    Assert.Equal(1, (int)mine.GetValue("IsPromoted"), "promoted");
+                    mine.Dispose();
+                }
+                finally { app.ExitThread(); }
+            }
+        }
+        [Test] public static void Visibility_retries_give_up_after_a_minute()
+        {
+            using (TestEnv env = new TestEnv())
+            {
+                env.AddTrayEntry("other", @"C:\Windows\explorer.exe").Dispose();
+                TrayApp app = NewApp(new FakePower(), Unique());
+                try
+                {
+                    for (int i = 0; i < 30; i++) app.RetryVisibility();
+                    Assert.False(app.visibilityTimer.Enabled, "gave up");
+                }
+                finally { app.ExitThread(); }
+            }
+        }
+        [Test] public static void Exit_removes_the_icon()
+        {
+            using (new TestEnv())
+            {
+                TrayApp app = NewApp(new FakePower(), Unique());
+                app.miExit.PerformClick();
+                Assert.False(app.timer.Enabled, "timer stopped");
+            }
+        }
+        [Test] public static void Default_constructor_uses_the_real_sources()
+        {
+            using (new TestEnv())
+            {
+                // Uses the real battery/CPU and the real event name, so a running Battery Watts
+                // would receive nothing: the listener only waits on the event.
+                TrayApp app = new TrayApp();
+                app.ExitThread();
+            }
+        }
+    }
+
+    static class SettingsFormTests
+    {
+        static SettingsForm Open(Settings s)
+        {
+            SettingsForm f = new SettingsForm(s);
+            f.StartPosition = FormStartPosition.Manual;
+            f.Location = new Point(-5000, -5000);
+            return f;
+        }
+
+        [Test] public static void Shows_current_settings_in_their_language()
+        {
+            using (TestEnv env = new TestEnv())
+            {
+                Settings.StartWithWindows = true;
+                using (SettingsForm f = Open(new Settings { Language = "pt", IntervalSeconds = 5, AlwaysShow = false }))
+                {
+                    Assert.Equal(Strings.For("pt").SettingsTitle, f.Text, "title");
+                    Assert.Equal(2, f.cbLanguage.SelectedIndex, "language");
+                    Assert.Equal(2, f.cbInterval.SelectedIndex, "5 s");
+                    Assert.True(f.chkStartup.Checked, "startup from registry");
+                    Assert.False(f.chkAlwaysShow.Checked, "always show");
+                    Assert.True(f.StartWithWindows, "exposed");
+                }
+            }
+        }
+        [Test] public static void Unknown_values_fall_back_to_the_first_option()
+        {
+            using (new TestEnv())
+            using (SettingsForm f = Open(new Settings { Language = "xx", IntervalSeconds = 7 }))
+            {
+                Assert.Equal(0, f.cbLanguage.SelectedIndex, "automatic");
+                Assert.Equal(0, f.cbInterval.SelectedIndex, "first interval");
+            }
+        }
+        [Test] public static void Picking_a_language_relabels_the_window_and_widens_the_lists()
+        {
+            using (new TestEnv())
+            using (SettingsForm f = Open(new Settings { Language = "en" }))
+            {
+                f.cbLanguage.SelectedIndex = 2;   // before the window loads: no resizing yet
+                Assert.Equal(Strings.For("pt").Save, f.btnSave.Text, "relabelled");
+                f.Show();
+                Application.DoEvents();
+                int w = TextRenderer.MeasureText(Strings.For("pt").Automatic, f.cbLanguage.Font).Width;
+                Assert.True(f.cbLanguage.Width > w, "list wide enough for '" + Strings.For("pt").Automatic + "'");
+                f.cbLanguage.SelectedIndex = 3;
+                Assert.Equal(Strings.For("es").Cancel, f.btnCancel.Text, "relabelled after load");
+                Assert.Equal(f.cbLanguage.Width, f.cbInterval.Width, "lists aligned");
+                f.Close();
+            }
+        }
+        [Test] public static void Save_builds_the_new_settings()
+        {
+            using (new TestEnv())
+            using (SettingsForm f = Open(new Settings()))
+            {
+                f.Show();   // buttons only click while visible
+                f.cbLanguage.SelectedIndex = 3;
+                f.cbInterval.SelectedIndex = 3;
+                f.chkAlwaysShow.Checked = false;
+                f.btnSave.PerformClick();
+                Assert.Equal("es", f.Result.Language, "language");
+                Assert.Equal(10, f.Result.IntervalSeconds, "interval");
+                Assert.False(f.Result.AlwaysShow, "always show");
             }
         }
     }

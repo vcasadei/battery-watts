@@ -1,7 +1,7 @@
 # Battery Watts
 
 [![Build and test](https://github.com/vcasadei/battery-watts/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/vcasadei/battery-watts/actions/workflows/build.yml)
-[![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fgithub.com%2Fvcasadei%2Fbattery-watts%2Freleases%2Flatest%2Fdownload%2Fcoverage.json)](docs/TECHNICAL.md#9-tests)
+[![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fvcasadei%2Fbattery-watts%2Fbadges%2Fcoverage.json)](docs/TECHNICAL.md#9-tests)
 [![Latest release](https://img.shields.io/github/v/release/vcasadei/battery-watts?label=release)](https://github.com/vcasadei/battery-watts/releases/latest)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)](https://github.com/vcasadei/battery-watts/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)

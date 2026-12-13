@@ -5,6 +5,7 @@
 # Outputs, in dist\:
 #   coverage.xml   full OpenCover report
 #   coverage.json  shields.io endpoint badge ({"schemaVersion":1,"label":"coverage",...})
+# Methods marked [ExcludeFromCodeCoverage] are left out (see docs/TECHNICAL.md, Coverage).
 # Exits with the test runner's exit code, so it also fails when a test fails.
 param([switch]$UnitOnly)
 $ErrorActionPreference = 'Stop'
@@ -34,7 +35,7 @@ $xml = Join-Path $dist 'coverage.xml'
 $targetArgs = if ($UnitOnly) { '--unit-only' } else { '' }
 & $oc "-target:$(Join-Path $dist 'BatteryWatts.Tests.exe')" "-targetargs:$targetArgs" `
     "-targetdir:$dist" -register:user -returntargetcode -mergebyhash `
-    '-filter:+[BatteryWatts]* -[BatteryWatts.Tests]*' "-output:$xml"
+    '-filter:+[BatteryWatts]* -[BatteryWatts.Tests]*' '-excludebyattribute:*.ExcludeFromCodeCoverage*' "-output:$xml"
 $testExit = $LASTEXITCODE
 
 # ---- summary + badge ------------------------------------------------------------------

@@ -51,7 +51,9 @@ All code is in `src/BatteryWatts.cs`. The classes are split so that **everything
 
 | Class | Responsibility | Touches Windows? |
 |---|---|---|
-| `Program` | Entry point; single instance; forwards a second launch to the running copy | Mutex, named event |
+| `Program` | Entry point; `Run()` keeps a single instance and forwards a second launch to the running copy | Mutex, named event |
+| `AppPaths` | Where settings, registry values and the exe path live; tests redirect them | No |
+| `IPowerSource` / `SystemPowerSource` | What the tray reads (battery + CPU); tests pass a fake | Real one: yes |
 | `TrayApp` | Owns the tray icon, timer and menu; wires everything together | Yes (UI) |
 | `BatteryDriver` | Enumerates batteries and queries the battery driver (IOCTL) | Yes |
 | `BatteryReading` | One battery's values; `FromDriver()` maps the driver's structures | No |
@@ -222,6 +224,9 @@ The runner's main thread is **STA**, like the app's UI thread. This matters: the
 | `SettingsTests` | defaults, valid and invalid values, whitespace/case/junk lines, round trip |
 | `TrayVisibilityTests` | registry entry matching: exact path, known-folder GUID path, other programs |
 | `IconRendererTests` | 32×32 size, green on top and red below, transparent background, long numbers get a smaller font that fits |
+| `SettingsStorageTests`, `TrayVisibilityRegistryTests` | settings file load/save/locked file; *Start with Windows* value; refresh after moving the exe; Windows 11 tray entries; registry access denied |
+| `CpuMeterPlumbingTests`, `BatteryDriverTests` | PDH with stand-in counters; device enumeration; non-battery devices; caching and re-enumeration after errors |
+| `ProgramTests`, `TrayAppTests`, `SettingsFormTests` | single instance and second launch; tray startup, readings, error state, applying/saving settings (also when saving fails), settings window OK/Cancel, taskbar visibility retries, exit; settings window labels, language switch, list widths, *Save* |
 | `IntegrationTests` *(hardware)* | real battery values are sane, real CPU meter is sane, **no handle leak over 300 battery reads**, **no GDI leak over 500 icons**, **no memory growth over one simulated hour of updates** |
 
 Integration tests are skipped automatically when the hardware is missing (no battery, no RAPL counter), and with `-UnitOnly`.
@@ -238,20 +243,32 @@ powershell -ExecutionPolicy Bypass -File .\coverage.ps1             # all tests
 powershell -ExecutionPolicy Bypass -File .\coverage.ps1 -UnitOnly   # what CI measures
 ```
 
-`coverage.ps1` downloads [OpenCover](https://github.com/OpenCover/opencover) 4.7.1221 from nuget.org into `tools\` the first time (no install, no admin: the profiler is registered for the current user only while the tests run), runs the tests under it and writes `dist\coverage.xml` and `dist\coverage.json` (a shields.io endpoint file). The README badge reads `coverage.json` from the latest GitHub Release, so it shows the coverage of the published version, measured by CI without hardware.
+`coverage.ps1` downloads [OpenCover](https://github.com/OpenCover/opencover) 4.7.1221 from nuget.org into `tools\` the first time (no install, no admin: the profiler is registered for the current user only while the tests run), runs the tests under it and writes `dist\coverage.xml` and `dist\coverage.json` (a shields.io endpoint file). On every push to `main`, CI writes `coverage.json` to the `badges` branch (a branch holding only that file) and the README badge reads it from there, so the badge shows the coverage of `main`, measured without hardware.
 
-Measured line coverage (sequence points) for version 1.0.1:
+Measured coverage, unit tests only (what CI measures, no battery):
 
-| Area | Unit only (CI) | All tests (with battery) |
+| Class | Lines | Branches |
 |---|---|---|
-| `TrayDisplay`, `Strings`, `BatteryReading` | 100 % | 100 % |
-| `BatteryInfo`, `IconRenderer` | 95 % | 95–100 % |
-| `Settings` (parse/serialize covered; file and registry access not) | 49 % | 49 % |
-| `BatteryDriver`, `CpuMeter` (hardware) | 0–12 % | 77–86 % |
-| `TrayApp`, `SettingsForm`, `Program` (UI) | 0 % | 0 % |
-| **Total** | **25 %** | **40 %** |
+| `Program`, `AppPaths`, `SettingsForm`, `TrayDisplay`, `IconRenderer`, `TrayVisibility`, `CpuMeter`, `BatteryInfo`, `BatteryReading`, `Strings`, `SystemPowerSource` | 100 % | 86–100 % |
+| `Settings` | 98 % | 100 % |
+| `BatteryDriver` | 96 % | 79 % |
+| `TrayApp` | 96 % | 82 % |
+| **Total** | **98.5 %** (466 / 473) | **92 %** |
 
-The decision logic is fully covered; the gap is the Windows Forms UI and the hardware and registry wrappers, which have no automated UI tests.
+How the code that touches Windows is covered without touching the real system:
+
+- **Settings file and registry**: `AppPaths` points at a temp folder and at `HKCU\Software\BatteryWatts.Tests\<guid>`; both are deleted after each test. A test denies write access on a test key to prove registry errors never reach the UI.
+- **Settings window**: the real `SettingsForm` is shown off-screen; tests change the lists and check boxes and click *Save*.
+- **Tray app**: built with a fake `IPowerSource`, a unique event name and a short retry interval; `ShowDialog` is replaced by a delegate so tests drive the settings window without a modal loop. A second launch is simulated by signalling the event.
+- **CPU meter**: the PDH plumbing runs against two counters every Windows has (`\System\Context Switches/sec`, `\System\System Calls/sec`) in place of RAPL.
+- **Battery driver**: enumeration runs against the disk device class, which every machine has; reading a disk fails cleanly at the battery-tag step; caching and error handling run with fake enumerate/read delegates.
+
+**Excluded from the metric** (`[ExcludeFromCodeCoverage]`, 2 methods):
+
+- `Program.Main`: three lines that call `Run()`, which is tested.
+- `BatteryDriver.QueryBattery`: the IOCTLs after the battery tag. Only a real battery returns a tag, so this cannot run on CI; it is exercised by the hardware integration tests, and the mapping it ends with (`BatteryReading.FromDriver`) is unit-tested.
+
+The tray tests show real notification icons for a moment while they run.
 
 ## 10. Continuous integration and releases
 
@@ -259,7 +276,8 @@ The decision logic is fully covered; the gap is the Windows Forms UI and the har
 
 1. `coverage.ps1 -UnitOnly`: builds, runs the unit tests under OpenCover (GitHub's machines have no battery).
 2. Uploads `BatteryWatts.exe` and the coverage report as build artifacts.
-3. On a `v*` tag, creates/updates the GitHub Release for that tag and attaches the exe and `coverage.json`, with release notes generated from the commits.
+3. On a push to `main`, force-pushes `coverage.json` to the `badges` branch for the README badge.
+4. On a `v*` tag, creates/updates the GitHub Release for that tag and attaches the exe and `coverage.json`, with release notes generated from the commits.
 
 To publish a version: update `AssemblyVersion` / `AssemblyFileVersion` in `src/BatteryWatts.cs`, commit, then `git tag v1.0.0` and `git push origin v1.0.0`.
 
