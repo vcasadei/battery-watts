@@ -1,5 +1,13 @@
 # Battery Watts
 
+[![Build and test](https://github.com/vcasadei/battery-watts/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/vcasadei/battery-watts/actions/workflows/build.yml)
+[![Latest release](https://img.shields.io/github/v/release/vcasadei/battery-watts?label=release)](https://github.com/vcasadei/battery-watts/releases/latest)
+[![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)](https://github.com/vcasadei/battery-watts/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Sponsor](https://img.shields.io/badge/sponsor-%E2%9D%A4-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/vcasadei)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-ffdd00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/vcasadei)
+[![Pix](https://img.shields.io/badge/Pix-apoie-32BCAD?logo=pix&logoColor=white)](https://trecos.app/pt/#apoie)
+
 A tiny Windows tray app that shows, live, **how many watts are going into your laptop battery** and **how many watts are being used**.
 
 ![Battery Watts in the Windows 11 taskbar: 30,9 W going into the battery (green) and 17,6 W used by the CPU (red)](docs/images/tray.png)
@@ -40,6 +48,13 @@ Windows 10 or 11 on a laptop. Battery numbers depend on the laptop reporting the
 - [Guia do usuário (Português)](docs/GUIA_DO_USUARIO.md)
 - [Technical documentation](docs/TECHNICAL.md): architecture, data sources, resource usage, build, tests
 
+## Support Battery Watts
+
+Battery Watts is free and has no ads. If it helps you, you can support it through
+[GitHub Sponsors](https://github.com/sponsors/vcasadei),
+[Buy Me a Coffee](https://buymeacoffee.com/vcasadei) or Pix (key and QR code at
+[trecos.app](https://trecos.app/pt/#apoie)).
+
 ## Build and test
 
 Only Windows is needed: the build uses the C# compiler that ships with .NET Framework 4.x.
@@ -56,6 +71,8 @@ powershell -ExecutionPolicy Bypass -File .\test.ps1    # build + run the tests
 App para a bandeja do Windows que mostra em tempo real **quantos watts estão entrando na bateria** (verde, em cima) e **quantos estão sendo gastos** (vermelho, embaixo). Na bateria, o vermelho é o consumo do laptop inteiro; na tomada, é **só o processador**.
 
 Baixe o `BatteryWatts.exe` em [Releases](../../releases), coloque numa pasta fixa e execute. Dê dois cliques no ícone para abrir as configurações. Manual completo: [Guia do usuário](docs/GUIA_DO_USUARIO.md).
+
+**Apoie:** o Battery Watts é gratuito e sem anúncios. Se ele te ajuda, você pode apoiar pelo [GitHub Sponsors](https://github.com/sponsors/vcasadei), pelo [Buy Me a Coffee](https://buymeacoffee.com/vcasadei) ou por Pix (chave e QR code em [trecos.app](https://trecos.app/pt/#apoie)).
 
 ## License
 

@@ -89,7 +89,8 @@ $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
 $exe = Join-Path $dist 'BatteryWatts.exe'
 
-& $csc /nologo /target:winexe /optimize+ /codepage:65001 `
+# /debug:pdbonly writes dist\BatteryWatts.pdb (needed by coverage.ps1); the exe is unchanged in behavior.
+& $csc /nologo /target:winexe /optimize+ /debug:pdbonly /codepage:65001 `
     "/win32icon:$icon" "/win32manifest:$(Join-Path $root 'src\app.manifest')" `
     /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
     "/out:$exe" (Join-Path $root 'src\BatteryWatts.cs')
