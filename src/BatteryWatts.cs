@@ -25,8 +25,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Shows battery charge and power draw in watts in the Windows tray")]
 [assembly: AssemblyProduct("Battery Watts")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Vitor Casadei - MIT License")]
-[assembly: AssemblyVersion("1.0.2.0")]
-[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyFileVersion("1.0.3.0")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("BatteryWatts.Tests")]
 
 namespace BatteryWatts
