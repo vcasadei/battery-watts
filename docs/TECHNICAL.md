@@ -41,7 +41,8 @@ battery-watts/
 ├─ docs/                     user guides (EN / PT-BR) and this document
 ├─ .github/workflows/        CI: build, test, attach exe to releases
 ├─ build.ps1                 builds dist\BatteryWatts.exe
-└─ test.ps1                  builds and runs the tests
+├─ test.ps1                  builds and runs the tests
+└─ coverage.ps1              runs the tests under OpenCover, writes the coverage report and badge
 ```
 
 ## 3. Architecture
@@ -230,13 +231,35 @@ How the leak tests were validated:
 - **Handles**: with the old per-update WMI searcher temporarily put back, the test failed with *handles grew by 1803 over 300 reads*.
 - **Memory**: it caught the WMI reader's native leak (~3.8 KB per read) that the handle test could not see. It runs a one-hour warm-up before measuring, because the first round always grows by a few MB while the native heap and GDI+ caches settle (measured 3.3 MB, then 52 KB, then 0 in three consecutive rounds); a real leak keeps growing every round.
 
+### Coverage
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\coverage.ps1             # all tests
+powershell -ExecutionPolicy Bypass -File .\coverage.ps1 -UnitOnly   # what CI measures
+```
+
+`coverage.ps1` downloads [OpenCover](https://github.com/OpenCover/opencover) 4.7.1221 from nuget.org into `tools\` the first time (no install, no admin: the profiler is registered for the current user only while the tests run), runs the tests under it and writes `dist\coverage.xml` and `dist\coverage.json` (a shields.io endpoint file). The README badge reads `coverage.json` from the latest GitHub Release, so it shows the coverage of the published version, measured by CI without hardware.
+
+Measured line coverage (sequence points) for version 1.0.1:
+
+| Area | Unit only (CI) | All tests (with battery) |
+|---|---|---|
+| `TrayDisplay`, `Strings`, `BatteryReading` | 100 % | 100 % |
+| `BatteryInfo`, `IconRenderer` | 95 % | 95–100 % |
+| `Settings` (parse/serialize covered; file and registry access not) | 49 % | 49 % |
+| `BatteryDriver`, `CpuMeter` (hardware) | 0–12 % | 77–86 % |
+| `TrayApp`, `SettingsForm`, `Program` (UI) | 0 % | 0 % |
+| **Total** | **25 %** | **40 %** |
+
+The decision logic is fully covered; the gap is the Windows Forms UI and the hardware and registry wrappers, which have no automated UI tests.
+
 ## 10. Continuous integration and releases
 
 `.github/workflows/build.yml` runs on every push to `main`, every pull request and every `v*` tag, on `windows-latest`:
 
-1. `test.ps1 -UnitOnly` (GitHub's machines have no battery).
-2. Uploads `BatteryWatts.exe` as a build artifact.
-3. On a `v*` tag, creates/updates the GitHub Release for that tag and attaches the exe, with release notes generated from the commits.
+1. `coverage.ps1 -UnitOnly`: builds, runs the unit tests under OpenCover (GitHub's machines have no battery).
+2. Uploads `BatteryWatts.exe` and the coverage report as build artifacts.
+3. On a `v*` tag, creates/updates the GitHub Release for that tag and attaches the exe and `coverage.json`, with release notes generated from the commits.
 
 To publish a version: update `AssemblyVersion` / `AssemblyFileVersion` in `src/BatteryWatts.cs`, commit, then `git tag v1.0.0` and `git push origin v1.0.0`.
 

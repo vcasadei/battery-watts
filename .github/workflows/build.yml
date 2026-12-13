@@ -16,19 +16,26 @@ jobs:
       - uses: actions/checkout@v4
 
       # GitHub's machines have no battery, so hardware tests are skipped here.
-      - name: Build and run unit tests
+      # coverage.ps1 builds, runs the tests under OpenCover and writes dist\coverage.json.
+      - name: Build, run unit tests and measure coverage
         shell: powershell
-        run: .\test.ps1 -UnitOnly
+        run: .\coverage.ps1 -UnitOnly
 
-      - name: Upload exe as build artifact
+      - name: Upload exe and coverage report as build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: BatteryWatts
-          path: dist/BatteryWatts.exe
+          path: |
+            dist/BatteryWatts.exe
+            dist/coverage.xml
+            dist/coverage.json
 
-      - name: Attach exe to the GitHub Release (tags v*)
+      # coverage.json feeds the README coverage badge (shields.io endpoint reading the latest release).
+      - name: Attach exe and coverage to the GitHub Release (tags v*)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/BatteryWatts.exe
+          files: |
+            dist/BatteryWatts.exe
+            dist/coverage.json
           generate_release_notes: true
