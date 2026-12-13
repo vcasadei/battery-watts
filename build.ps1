@@ -78,11 +78,7 @@ function New-AppIcon([string]$path) {
 }
 
 $icon = Join-Path $root 'assets\BatteryWatts.ico'
-if (-not (Test-Path $icon)) {
-    New-Item -ItemType Directory -Force (Split-Path $icon) | Out-Null
-    New-AppIcon $icon
-    Write-Host "Created $icon"
-}
+if (-not (Test-Path $icon)) { & (Join-Path $root 'assets\make-art.ps1') }   # draws the logo and the icon
 
 # ---- compile ----------------------------------------------------------------------
 $dist = Join-Path $root 'dist'

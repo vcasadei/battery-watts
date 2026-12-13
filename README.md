@@ -1,4 +1,8 @@
-# Battery Watts
+<p align="center"><img src="assets/logo.svg" alt="Battery Watts logo" width="112"></p>
+
+<h1 align="center">Battery Watts</h1>
+
+<p align="center">Charging and power draw, live in the Windows taskbar.</p>
 
 [![Build and test](https://github.com/vcasadei/battery-watts/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/vcasadei/battery-watts/actions/workflows/build.yml)
 [![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fvcasadei%2Fbattery-watts%2Fbadges%2Fcoverage.json)](docs/TECHNICAL.md#9-tests)
