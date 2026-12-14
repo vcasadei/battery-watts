@@ -55,12 +55,14 @@ All code is in `src/BatteryWatts.cs`. The classes are split so that **everything
 |---|---|---|
 | `Program` | Entry point; `Run()` keeps a single instance and forwards a second launch to the running copy | Mutex, named event |
 | `AppPaths` | Where settings, registry values and the exe path live; tests redirect them | No |
-| `IPowerSource` / `SystemPowerSource` | What the tray reads (battery + CPU); tests pass a fake | Real one: yes |
+| `IPowerSource` / `SystemPowerSource` | What the tray reads (battery + CPU + GPU); tests pass a fake | Real one: yes |
 | `TrayApp` | Owns the tray icon, timer and menu; wires everything together | Yes (UI) |
 | `BatteryDriver` | Enumerates batteries and queries the battery driver (IOCTL) | Yes |
 | `BatteryReading` | One battery's values; `FromDriver()` maps the driver's structures | No |
 | `BatteryInfo` | `Combine()` turns readings into totals and %; `Read()` = driver + combine | `Read()` only |
 | `CpuMeter` | Reads the RAPL energy counter; `Watts()` converts two samples to watts | Constructor/`Read()` only |
+| `GpuMeter` | NVIDIA GPU power: asks `Nvml` only while Windows reports work on the GPU, else 0 W | PDH, registry |
+| `Nvml` | Reads board power from the NVIDIA driver's `nvml.dll` | Yes |
 | `TrayDisplay` | Decides the two numbers, their colors and the tooltip | No |
 | `IconRenderer` | Draws the 32×32 two-line icon | GDI+ only |
 | `Settings` | `settings.ini` parse/serialize; *Start with Windows* registry value | Load/Save/registry only |
@@ -73,10 +75,12 @@ All code is in `src/BatteryWatts.cs`. The classes are split so that **everything
 Every *N* seconds (default 2) a `System.Windows.Forms.Timer` fires on the UI thread:
 
 ```
-CpuMeter.Read()  ─┐
-                  ├─► TrayDisplay.Compose(...) ─► IconRenderer.Render(...) ─► NotifyIcon.Icon
-BatteryInfo.Read()┘                            └─► NotifyIcon.Text (tooltip)
+BatteryInfo.Read()──┐
+CpuMeter.Read()   ──┼─► TrayDisplay.Compose(...) ─► IconRenderer.Render(...) ─► NotifyIcon.Icon
+GpuMeter.Read()   ──┘                            └─► NotifyIcon.Text (tooltip)
 ```
+
+`GpuMeter.Read()` is called only while plugged in: on battery the red number is the battery's discharge rate, which already includes the GPU.
 
 Any exception during a cycle is caught and the icon shows `?` until the next cycle; the app never crashes because of a bad reading.
 
@@ -133,9 +137,32 @@ The counters are opened with `PdhAddEnglishCounter` (PDH API, via P/Invoke) so t
 
 `CpuMeter.Watts` returns `null` when time does not advance or the energy counter goes backwards (counter reset), so a glitch never produces a huge or negative value.
 
-### 4.3 Why there is no whole-system number on AC power
+### 4.3 NVIDIA GPU power — NVML, only while the GPU is busy
 
-While the charger is connected, the battery reports only what flows **into** it. The power that goes from the charger straight to the system is not measured by anything Windows exposes in a standard way (USB-C PD controllers and embedded controllers keep it to themselves). The CPU package power is the best available standard figure, which is why the UI labels it *CPU only*.
+Laptops with an NVIDIA GPU (Optimus) draw a lot more than the CPU package while gaming or rendering. The NVIDIA driver installs `nvml.dll` in `System32`; `Nvml` calls `nvmlInit_v2`, `nvmlDeviceGetCount_v2`, `nvmlDeviceGetHandleByIndex_v2` and `nvmlDeviceGetPowerUsage` (milliwatts, board power) and sums every NVIDIA GPU. No admin rights are needed.
+
+**The catch: NVML wakes the GPU.** When the GPU has no work, the driver powers it down (D3). An NVML query powers it up again: measured on an RTX 3050 Laptop, each read of a sleeping GPU took ~750 ms and reported 5–7 W. Polling it every 2 seconds would keep the GPU from sleeping, waste battery and block the UI thread.
+
+So `GpuMeter` first asks Windows whether the GPU is doing anything, through the `\GPU Engine(*)\Utilization Percentage` performance counters (the same data Task Manager shows; reading them never touches the GPU). Their instance names carry the adapter's LUID (`pid_1234_luid_0x00000000_0x00013BA4_phys_0_eng_0_engtype_3D`); the NVIDIA adapters' LUIDs come from `HKLM\SOFTWARE\Microsoft\DirectX\{adapter}` (`VendorId` = `0x10DE`, `AdapterLuid`).
+
+| NVIDIA engines' utilization since the last update | GPU figure |
+|---|---|
+| above 0 % | NVML board power (the GPU is awake anyway, the read takes a few ms) |
+| 0 % | **0 W**, NVML is not called |
+| no NVIDIA adapter, no `nvml.dll` or no counter | `null`: the label stays *CPU only* |
+
+Measured: with the GPU idle, `GpuMeter.Read()` takes 3–7 ms and never calls NVML, and the GPU stays in D3. NVML reads do not count as GPU engine work, so the meter cannot keep itself busy.
+
+Details:
+
+- NVML is initialised the first time the GPU is busy, never at startup, and the reading taken right after `nvmlInit` is discarded (one returned 749 W at idle).
+- Readings above 500 W are dropped as bogus. A single failed or bogus reading repeats the previous good one; two in a row give `null` for that update.
+- While the GPU winds down after work (a few seconds at 0 % utilization) it is counted as 0 W, so the figure can be slightly low right after a game closes.
+- Only NVIDIA is supported. AMD (ADL) and Intel Arc have no equivalent standard API wired in; Intel and AMD **integrated** graphics are inside the CPU package and already counted by RAPL.
+
+### 4.4 Why there is no whole-system number on AC power
+
+While the charger is connected, the battery reports only what flows **into** it. The power that goes from the charger straight to the system is not measured by anything Windows exposes in a standard way (USB-C PD controllers and embedded controllers keep it to themselves). The CPU package power (plus the NVIDIA GPU's, when there is one) is the best available figure, which is why the UI labels it *CPU only* or *CPU+GPU*. Screen, SSD, Wi-Fi, chipset and USB devices are not included.
 
 ## 5. What the icon shows
 
@@ -145,7 +172,8 @@ Decided by `TrayDisplay.Compose`:
 |---|---|---|---|
 | No battery | `--` (gray) | `--` (gray) | *No battery found* |
 | On battery, discharge > 0 | charge rate (0.0) | **battery discharge rate** | *whole PC* |
-| Plugged in, CPU meter available | charge rate | **CPU package power** | *CPU only* |
+| Plugged in, CPU meter and NVIDIA GPU | charge rate | **CPU package + GPU power** (GPU 0 W while idle) | *CPU+GPU* |
+| Plugged in, CPU meter, no NVIDIA GPU | charge rate | **CPU package power** | *CPU only* |
 | Plugged in, no CPU meter | charge rate | `--` | *measuring* |
 | Exception while reading | `?` | `?` | *Could not read the battery* |
 
@@ -220,6 +248,7 @@ The runner's main thread is **STA**, like the app's UI thread. This matters: the
 | Group | What it covers |
 |---|---|
 | `CpuMeterTests` | pWh/ms → W conversion, a real measured sample, zero energy, time not advancing, counter reset |
+| `GpuMeterTests` | LUID → counter instance name, instance matching, NVML mW → W and dropping bogus values |
 | `BatteryTests` | driver mapping (signed rate, unknown markers, relative capacity), mW → W, flags gating rates, two batteries, % rounding and clamping |
 | `TrayDisplayTests` | every row of the table in [section 5](#5-what-the-icon-shows), culture decimal separator, tooltip ≤ 63 chars in every language |
 | `StringsTests` | language resolution (explicit / automatic / fallback), every text present in every language |
@@ -228,10 +257,11 @@ The runner's main thread is **STA**, like the app's UI thread. This matters: the
 | `IconRendererTests` | 32×32 size, green on top and red below, transparent background, long numbers get a smaller font that fits |
 | `SettingsStorageTests`, `TrayVisibilityRegistryTests` | settings file load/save/locked file; *Start with Windows* value; refresh after moving the exe; Windows 11 tray entries; registry access denied |
 | `CpuMeterPlumbingTests`, `BatteryDriverTests` | PDH with stand-in counters; device enumeration; non-battery devices; caching and re-enumeration after errors |
+| `GpuMeterPlumbingTests` | NVIDIA LUIDs from a test DirectX registry key; busy adapter reads NVML, idle adapter reads 0 W without calling it; one failed NVML reading repeats the last; unavailable without adapter, `nvml.dll` or counter |
 | `ProgramTests`, `TrayAppTests`, `SettingsFormTests` | single instance and second launch; tray startup, readings, error state, applying/saving settings (also when saving fails), settings window OK/Cancel, taskbar visibility retries, exit; settings window labels, language switch, list widths, *Save* |
-| `IntegrationTests` *(hardware)* | real battery values are sane, real CPU meter is sane, **no handle leak over 300 battery reads**, **no GDI leak over 500 icons**, **no memory growth over one simulated hour of updates** |
+| `IntegrationTests` *(hardware)* | real battery values are sane, real CPU meter is sane, real NVIDIA GPU reading is sane, **no handle leak over 300 battery reads**, **no GDI leak over 500 icons**, **no memory growth over one simulated hour of updates** |
 
-Integration tests are skipped automatically when the hardware is missing (no battery, no RAPL counter), and with `-UnitOnly`.
+Integration tests are skipped automatically when the hardware is missing (no battery, no RAPL counter, no NVIDIA GPU), and with `-UnitOnly`.
 
 How the leak tests were validated:
 
@@ -255,7 +285,11 @@ Measured coverage, unit tests only (what CI measures, no battery):
 | `Settings` | 98 % | 100 % |
 | `BatteryDriver` | 96 % | 79 % |
 | `TrayApp` | 96 % | 82 % |
-| **Total** | **98.5 %** (466 / 473) | **92 %** |
+| `GpuMeter` | 91 % | 88 % |
+| `Nvml` | 44 % | 82 % |
+| **Total** | **96.1 %** (546 / 568) | **91 %** |
+
+Measured on the development laptop, which has an NVIDIA driver: `Nvml`'s "no driver" branches only run on machines without one (such as CI), and its success path only on machines with one. `GpuMeter`'s uncovered lines are PDH error returns.
 
 How the code that touches Windows is covered without touching the real system:
 
@@ -263,12 +297,14 @@ How the code that touches Windows is covered without touching the real system:
 - **Settings window**: the real `SettingsForm` is shown off-screen; tests change the lists and check boxes and click *Save*.
 - **Tray app**: built with a fake `IPowerSource`, a unique event name and a short retry interval; `ShowDialog` is replaced by a delegate so tests drive the settings window without a modal loop. A second launch is simulated by signalling the event.
 - **CPU meter**: the PDH plumbing runs against two counters every Windows has (`\System\Context Switches/sec`, `\System\System Calls/sec`) in place of RAPL.
+- **GPU meter**: `\Processor(*)\% Processor Time` stands in for `\GPU Engine(*)`: the test busy-waits so `_Total` is above zero, and NVML is a fake delegate; the DirectX registry lookup runs on the test registry key.
 - **Battery driver**: enumeration runs against the disk device class, which every machine has; reading a disk fails cleanly at the battery-tag step; caching and error handling run with fake enumerate/read delegates.
 
-**Excluded from the metric** (`[ExcludeFromCodeCoverage]`, 2 methods):
+**Excluded from the metric** (`[ExcludeFromCodeCoverage]`, 4 methods):
 
 - `Program.Main`: three lines that call `Run()`, which is tested.
 - `BatteryDriver.QueryBattery`: the IOCTLs after the battery tag. Only a real battery returns a tag, so this cannot run on CI; it is exercised by the hardware integration tests, and the mapping it ends with (`BatteryReading.FromDriver`) is unit-tested.
+- `Nvml.Init` and `Nvml.Sum`: the NVML calls, which need an NVIDIA GPU. Exercised by `Real_nvidia_gpu_gives_sane_watts`; the value check they use (`Nvml.Watts`) is unit-tested.
 
 The tray tests show real notification icons for a moment while they run.
 
@@ -286,7 +322,7 @@ To publish a version: update `AssemblyVersion` / `AssemblyFileVersion` in `src/B
 ## 11. Limitations and known issues
 
 - **Windows only.** The battery IOCTLs, PDH and `NotifyIcon` are Windows APIs.
-- **CPU-only figure on AC power**, see [4.3](#43-why-there-is-no-whole-system-number-on-ac-power).
+- **CPU (+ NVIDIA GPU) figure on AC power**, see [4.4](#44-why-there-is-no-whole-system-number-on-ac-power). AMD and Intel Arc dedicated GPUs are not counted; see [4.3](#43-nvidia-gpu-power--nvml-only-while-the-gpu-is-busy).
 - **RAPL availability**: present on most Intel laptops; often missing on AMD; absent on ARM.
 - **Firmware quality**: some laptops report `ChargeRate`/`DischargeRate` as 0 or update them only every 10–30 seconds. The app shows what Windows reports.
 - **`IsPromoted`** is undocumented and could change in a future Windows 11 update. If it stops working, the icon simply goes back to the overflow menu.

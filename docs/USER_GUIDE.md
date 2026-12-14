@@ -59,9 +59,9 @@ This is the most important thing to understand:
 | Situation | Red number | Accuracy |
 |---|---|---|
 | **On battery** (unplugged) | Power used by the **whole laptop** | Exact: it is what the battery reports |
-| **Plugged in** | Power used by the **processor only** | The real total is higher: screen, SSD, Wi-Fi, USB devices, etc. are not included |
+| **Plugged in** | Power used by the **processor**, plus the **NVIDIA graphics card** if the laptop has one (tooltip: *CPU+GPU*) | The real total is higher: screen, SSD, Wi-Fi, USB devices, etc. are not included |
 
-Windows simply has no reading of the whole laptop's consumption while the charger is connected, so the processor is the best available figure.
+Windows simply has no reading of the whole laptop's consumption while the charger is connected, so the processor and the graphics card are the best available figures. While the NVIDIA card has nothing to do, it is switched off and counts as 0 W.
 
 ### Common situations
 

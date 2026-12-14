@@ -3,8 +3,8 @@
 // and how many watts are being used (red, bottom).
 //
 //   On battery : red = whole-system draw, reported by the battery itself (exact).
-//   On AC power: red = CPU package power only (RAPL / Windows "Energy Meter"),
-//                because Windows has no whole-system power reading while plugged in.
+//   On AC power: red = CPU package power (RAPL / Windows "Energy Meter") plus the NVIDIA GPU's
+//                power (NVML), because Windows has no whole-system power reading while plugged in.
 //
 // Builds with the C# compiler that ships with Windows (.NET Framework 4.x): see build.ps1.
 
@@ -84,7 +84,7 @@ namespace BatteryWatts
     // ------------------------------------------------------------------ texts
     class Strings
     {
-        public string Settings, Exit, In, Out, Whole, Cpu, Measuring, NoBattery, Error;
+        public string Settings, Exit, In, Out, Whole, Cpu, CpuGpu, Measuring, NoBattery, Error;
         public string SettingsTitle, Language, Automatic, StartWithWindows, AlwaysShow, UpdateEvery, Seconds, Save, Cancel, Info;
 
         public static readonly string[] Codes = { "auto", "en", "pt", "es" };
@@ -108,28 +108,28 @@ namespace BatteryWatts
             {
                 case "pt": return new Strings {
                     Settings = "Configurações...", Exit = "Sair",
-                    In = "Entrando", Out = "Gastando", Whole = "PC inteiro", Cpu = "só CPU", Measuring = "medindo",
+                    In = "Entrando", Out = "Gastando", Whole = "PC inteiro", Cpu = "só CPU", CpuGpu = "CPU+GPU", Measuring = "medindo",
                     NoBattery = "Nenhuma bateria encontrada", Error = "Erro ao ler a bateria",
                     SettingsTitle = "Battery Watts - Configurações", Language = "Idioma:", Automatic = "Automático (Windows)",
                     StartWithWindows = "Iniciar com o Windows", AlwaysShow = "Sempre mostrar o ícone na barra de tarefas", UpdateEvery = "Atualizar a cada:", Seconds = "{0} s",
                     Save = "Salvar", Cancel = "Cancelar",
-                    Info = "Verde (em cima): watts entrando na bateria.\nVermelho (embaixo): watts sendo gastos. Na bateria é o PC inteiro; na tomada é só o processador." };
+                    Info = "Verde (em cima): watts entrando na bateria.\nVermelho (embaixo): watts sendo gastos. Na bateria é o PC inteiro; na tomada é o processador mais a placa de vídeo NVIDIA, se houver." };
                 case "es": return new Strings {
                     Settings = "Configuración...", Exit = "Salir",
-                    In = "Entrando", Out = "Consumo", Whole = "todo el PC", Cpu = "solo CPU", Measuring = "midiendo",
+                    In = "Entrando", Out = "Consumo", Whole = "todo el PC", Cpu = "solo CPU", CpuGpu = "CPU+GPU", Measuring = "midiendo",
                     NoBattery = "No se encontró batería", Error = "Error al leer la batería",
                     SettingsTitle = "Battery Watts - Configuración", Language = "Idioma:", Automatic = "Automático (Windows)",
                     StartWithWindows = "Iniciar con Windows", AlwaysShow = "Mostrar siempre el icono en la barra de tareas", UpdateEvery = "Actualizar cada:", Seconds = "{0} s",
                     Save = "Guardar", Cancel = "Cancelar",
-                    Info = "Verde (arriba): vatios que entran en la batería.\nRojo (abajo): vatios consumidos. Con batería es todo el PC; enchufado es solo el procesador." };
+                    Info = "Verde (arriba): vatios que entran en la batería.\nRojo (abajo): vatios consumidos. Con batería es todo el PC; enchufado es el procesador más la tarjeta gráfica NVIDIA, si la hay." };
                 default: return new Strings {
                     Settings = "Settings...", Exit = "Exit",
-                    In = "In", Out = "Out", Whole = "whole PC", Cpu = "CPU only", Measuring = "measuring",
+                    In = "In", Out = "Out", Whole = "whole PC", Cpu = "CPU only", CpuGpu = "CPU+GPU", Measuring = "measuring",
                     NoBattery = "No battery found", Error = "Could not read the battery",
                     SettingsTitle = "Battery Watts - Settings", Language = "Language:", Automatic = "Automatic (Windows)",
                     StartWithWindows = "Start with Windows", AlwaysShow = "Always show the icon on the taskbar", UpdateEvery = "Update every:", Seconds = "{0} s",
                     Save = "Save", Cancel = "Cancel",
-                    Info = "Green (top): watts going into the battery.\nRed (bottom): watts being used. On battery it is the whole PC; plugged in it is the CPU only." };
+                    Info = "Green (top): watts going into the battery.\nRed (bottom): watts being used. On battery it is the whole PC; plugged in it is the CPU plus the NVIDIA graphics card, if there is one." };
             }
         }
     }
@@ -277,6 +277,9 @@ namespace BatteryWatts
         [DllImport("pdh.dll", CharSet = CharSet.Unicode)] public static extern int PdhAddEnglishCounter(IntPtr query, string path, IntPtr userData, out IntPtr counter);
         [DllImport("pdh.dll")] public static extern int PdhCollectQueryData(IntPtr query);
         [DllImport("pdh.dll")] public static extern int PdhGetRawCounterValue(IntPtr counter, out uint type, out PDH_RAW_COUNTER value);
+        [DllImport("pdh.dll", CharSet = CharSet.Unicode)] public static extern int PdhGetFormattedCounterArrayW(IntPtr counter, uint format, ref uint bufferSize, out uint itemCount, IntPtr itemBuffer);
+        public const uint PDH_FMT_DOUBLE = 0x200, PDH_FMT_NOCAP100 = 0x8000;
+        public const int PDH_MORE_DATA = unchecked((int)0x800007D2);
     }
 
     // ------------------------------------------------- CPU power (RAPL meter)
@@ -322,6 +325,197 @@ namespace BatteryWatts
         {
             if (time <= prevTime || energy < prevEnergy) return null;
             return (energy - prevEnergy) * 3.6e-9 / ((time - prevTime) / 1000.0);
+        }
+    }
+
+    // ------------------------------------------------- NVIDIA GPU power (NVML)
+    // nvml.dll ships with the NVIDIA driver (System32). Every query wakes a sleeping laptop GPU
+    // (Optimus puts it in D3 when idle; a read then takes ~750 ms and powers it up), so GpuMeter
+    // only calls this while Windows reports work on the GPU, when it is awake anyway.
+    static class Nvml
+    {
+        [DllImport("nvml.dll")] static extern int nvmlInit_v2();
+        [DllImport("nvml.dll")] static extern int nvmlDeviceGetCount_v2(out uint count);
+        [DllImport("nvml.dll")] static extern int nvmlDeviceGetHandleByIndex_v2(uint index, out IntPtr device);
+        [DllImport("nvml.dll")] static extern int nvmlDeviceGetPowerUsage(IntPtr device, out uint milliwatts);
+
+        public const double MaxWatts = 500;   // anything above is a bad reading
+        static IntPtr[] devices;
+        static bool failed;
+
+        internal static bool Installed
+        {
+            get { return File.Exists(Path.Combine(Environment.SystemDirectory, "nvml.dll")); }
+        }
+
+        // Sum of every NVIDIA GPU's board power in watts, or null if NVML cannot tell.
+        public static double? ReadWatts()
+        {
+            if (failed) return null;
+            try
+            {
+                if (devices == null && !Init()) { failed = true; return null; }
+                return Sum(devices);
+            }
+            catch (DllNotFoundException) { failed = true; return null; }
+            catch (EntryPointNotFoundException) { failed = true; return null; }
+        }
+
+        // Init and Sum are excluded from coverage like BatteryDriver.QueryBattery: they only run
+        // with an NVIDIA GPU, which CI machines lack. The hardware integration test
+        // Real_nvidia_gpu_gives_sane_watts exercises them, and the value check (Watts) is unit-tested.
+        [ExcludeFromCodeCoverage]
+        static bool Init()
+        {
+            uint n;
+            if (nvmlInit_v2() != 0 || nvmlDeviceGetCount_v2(out n) != 0 || n == 0) return false;
+            List<IntPtr> list = new List<IntPtr>();
+            for (uint i = 0; i < n; i++)
+            {
+                IntPtr d;
+                if (nvmlDeviceGetHandleByIndex_v2(i, out d) == 0) list.Add(d);
+            }
+            devices = list.ToArray();
+            Sum(devices);   // the first reading after init is garbage (seen: 749 W at idle)
+            return devices.Length > 0;
+        }
+
+        [ExcludeFromCodeCoverage]
+        static double? Sum(IntPtr[] devs)
+        {
+            double sum = 0;
+            bool any = false;
+            foreach (IntPtr d in devs)
+            {
+                uint mw;
+                if (nvmlDeviceGetPowerUsage(d, out mw) != 0) return null;
+                double? w = Watts(mw);
+                if (!w.HasValue) return null;   // a partial sum would look real: report nothing
+                sum += w.Value;
+                any = true;
+            }
+            return any ? sum : (double?)null;
+        }
+
+        public static double? Watts(uint milliwatts)
+        {
+            double w = milliwatts / 1000.0;
+            return w > MaxWatts ? (double?)null : w;
+        }
+    }
+
+    // ---------------------------------------- dedicated GPU power (gated NVML)
+    // Watts drawn by the NVIDIA GPU, or 0 while it has no work (it is then powered down by the
+    // driver, and asking NVML would wake it up). "Has work" comes from Windows' per-adapter
+    // "GPU Engine" counters, which never touch the GPU itself. The NVIDIA adapters are found by
+    // their LUID in HKLM\SOFTWARE\Microsoft\DirectX, the same LUID the counter instances carry
+    // (e.g. pid_1234_luid_0x00000000_0x00013BA4_phys_0_eng_0_engtype_3D).
+    class GpuMeter
+    {
+        internal const string EngineCounter = @"\GPU Engine(*)\Utilization Percentage";
+        internal const string DirectXKey = @"SOFTWARE\Microsoft\DirectX";
+        internal const int NvidiaVendor = 0x10DE;
+
+        readonly IntPtr query, counter;
+        readonly bool available;
+        readonly string[] luids;
+        readonly Func<double?> readPower;
+
+        public GpuMeter() : this(EngineCounter, NvidiaLuids(Registry.LocalMachine), Nvml.Installed, Nvml.ReadWatts) { }
+
+        // Everything is injectable so tests can run on machines without an NVIDIA GPU.
+        internal GpuMeter(string counterPath, string[] luids, bool nvmlInstalled, Func<double?> readPower)
+        {
+            this.luids = luids;
+            this.readPower = readPower;
+            available = luids.Length > 0 && nvmlInstalled
+                && Native.PdhOpenQuery(null, IntPtr.Zero, out query) == 0
+                && Native.PdhAddEnglishCounter(query, counterPath, IntPtr.Zero, out counter) == 0;
+            if (available) Native.PdhCollectQueryData(query);   // first sample for the rate
+        }
+
+        public bool Available { get { return available; } }
+
+        double? lastPower;
+
+        // null: no NVIDIA GPU, or it is busy and NVML could not read it.
+        // NVML now and then returns an error or a bogus value (seen: 749 W) while the GPU wakes up;
+        // a single bad reading repeats the previous good one instead of dropping the GPU.
+        public double? Read()
+        {
+            if (!available) return null;
+            double? busy = Utilization();
+            if (!busy.HasValue) return null;
+            double? w = busy.Value > 0 ? readPower() : 0;
+            if (!w.HasValue) { w = lastPower; lastPower = null; }
+            else lastPower = w;
+            return w;
+        }
+
+        // Summed utilization (%) of every engine of the NVIDIA adapters since the last call.
+        internal double? Utilization()
+        {
+            if (Native.PdhCollectQueryData(query) != 0) return null;
+            uint size = 0, count;
+            int rc = Native.PdhGetFormattedCounterArrayW(counter, Native.PDH_FMT_DOUBLE | Native.PDH_FMT_NOCAP100, ref size, out count, IntPtr.Zero);
+            if (rc != Native.PDH_MORE_DATA) return rc == 0 ? 0 : (double?)null;
+            IntPtr buf = Marshal.AllocHGlobal((int)size);
+            try
+            {
+                if (Native.PdhGetFormattedCounterArrayW(counter, Native.PDH_FMT_DOUBLE | Native.PDH_FMT_NOCAP100, ref size, out count, buf) != 0) return null;
+                // PDH_FMT_COUNTERVALUE_ITEM_W: name pointer, then status at +8 and the double at +16
+                // (24 bytes per item on both 32- and 64-bit: the value union is 8-byte aligned).
+                double sum = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr item = new IntPtr(buf.ToInt64() + i * 24);
+                    uint status = (uint)Marshal.ReadInt32(item, 8);
+                    if (status > 1) continue;   // only PDH_CSTATUS_VALID_DATA / NEW_DATA
+                    if (Matches(Marshal.PtrToStringUni(Marshal.ReadIntPtr(item)), luids))
+                        sum += BitConverter.Int64BitsToDouble(Marshal.ReadInt64(item, 16));
+                }
+                return sum;
+            }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+
+        public static bool Matches(string instance, string[] luids)
+        {
+            if (string.IsNullOrEmpty(instance)) return false;
+            foreach (string l in luids)
+                if (instance.IndexOf(l, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return false;
+        }
+
+        public static string LuidName(long luid)
+        {
+            return string.Format(CultureInfo.InvariantCulture, "luid_0x{0:X8}_0x{1:X8}", (uint)(luid >> 32), (uint)luid);
+        }
+
+        // DirectX keeps one subkey per adapter with VendorId (DWORD) and AdapterLuid (QWORD).
+        internal static string[] NvidiaLuids(RegistryKey hive)
+        {
+            List<string> result = new List<string>();
+            try
+            {
+                using (RegistryKey dx = hive.OpenSubKey(DirectXKey))
+                {
+                    if (dx == null) return result.ToArray();
+                    foreach (string name in dx.GetSubKeyNames())
+                        using (RegistryKey k = dx.OpenSubKey(name))
+                        {
+                            object vendor = k.GetValue("VendorId"), luid = k.GetValue("AdapterLuid");
+                            if (vendor is int && (int)vendor == NvidiaVendor && luid is long)
+                            {
+                                string n = LuidName((long)luid);
+                                if (!result.Contains(n)) result.Add(n);
+                            }
+                        }
+                }
+            }
+            catch (System.Security.SecurityException) { }
+            catch (UnauthorizedAccessException) { }
+            return result.ToArray();
         }
     }
 
@@ -410,13 +604,16 @@ namespace BatteryWatts
     {
         BatteryInfo ReadBattery();
         double? ReadCpu();
+        double? ReadGpu();
     }
 
     class SystemPowerSource : IPowerSource
     {
         readonly CpuMeter cpu = new CpuMeter();
+        readonly GpuMeter gpu = new GpuMeter();
         public BatteryInfo ReadBattery() { return BatteryInfo.Read(); }
         public double? ReadCpu() { return cpu.Read(); }
+        public double? ReadGpu() { return gpu.Read(); }
     }
 
     // ------------------------------------------------- battery driver (IOCTL)
@@ -583,7 +780,7 @@ namespace BatteryWatts
 
         public string Top, Bottom, Tooltip;
         public Color TopColor, BottomColor;
-        public bool BottomIsWholePc;        // true: red = whole-system draw; false: CPU only / unknown
+        public bool BottomIsWholePc;        // true: red = whole-system draw; false: CPU (+GPU) / unknown
 
         public static string Watts(double w, CultureInfo culture) { return w.ToString("N1", culture); }
 
@@ -594,6 +791,12 @@ namespace BatteryWatts
         }
 
         public static TrayDisplay Compose(BatteryInfo b, double? cpuWatts, Strings t, CultureInfo culture)
+        {
+            return Compose(b, cpuWatts, null, t, culture);
+        }
+
+        // gpuWatts: dedicated GPU power, added to the CPU figure while plugged in (null: no such GPU).
+        public static TrayDisplay Compose(BatteryInfo b, double? cpuWatts, double? gpuWatts, Strings t, CultureInfo culture)
         {
             TrayDisplay d = new TrayDisplay();
             if (b == null || !b.Present)
@@ -606,7 +809,11 @@ namespace BatteryWatts
 
             string label;
             if (!b.Online && b.OutW > 0) { d.Bottom = Watts(b.OutW, culture); label = t.Whole; d.BottomIsWholePc = true; }
-            else if (cpuWatts.HasValue && cpuWatts.Value >= 0) { d.Bottom = Watts(cpuWatts.Value, culture); label = t.Cpu; }
+            else if (cpuWatts.HasValue && cpuWatts.Value >= 0)
+            {
+                if (gpuWatts.HasValue && gpuWatts.Value >= 0) { d.Bottom = Watts(cpuWatts.Value + gpuWatts.Value, culture); label = t.CpuGpu; }
+                else { d.Bottom = Watts(cpuWatts.Value, culture); label = t.Cpu; }
+            }
             else { d.Bottom = "--"; label = t.Measuring; }
 
             d.Top = Watts(b.InW, culture);
@@ -768,7 +975,14 @@ namespace BatteryWatts
         internal void UpdateTray()
         {
             TrayDisplay d;
-            try { d = TrayDisplay.Compose(source.ReadBattery(), source.ReadCpu(), T, CultureInfo.CurrentCulture); }
+            try
+            {
+                BatteryInfo b = source.ReadBattery();
+                double? cpu = source.ReadCpu();
+                // On battery the red number is the whole PC already: leave the GPU alone.
+                double? gpu = b != null && b.Online ? source.ReadGpu() : null;
+                d = TrayDisplay.Compose(b, cpu, gpu, T, CultureInfo.CurrentCulture);
+            }
             catch (Exception) { d = TrayDisplay.ErrorState(T); }   // a bad reading must never crash the app
             SetIcon(d);
             tray.Text = d.Tooltip;

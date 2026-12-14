@@ -116,6 +116,29 @@ namespace BatteryWatts.Tests
         }
     }
 
+    static class GpuMeterTests
+    {
+        [Test] public static void Luid_name_matches_the_counter_instance_format()
+        {
+            Assert.Equal("luid_0x00000000_0x00013BA4", GpuMeter.LuidName(0x13BA4), "low part");
+            Assert.Equal("luid_0x00000001_0xFFFFFFFF", GpuMeter.LuidName(0x1FFFFFFFFL), "high part");
+        }
+        [Test] public static void Instances_match_by_luid_ignoring_case()
+        {
+            string[] nv = { "luid_0x00000000_0x00013BA4" };
+            Assert.True(GpuMeter.Matches("pid_1234_luid_0x00000000_0x00013ba4_phys_0_eng_0_engtype_3D", nv), "same adapter");
+            Assert.False(GpuMeter.Matches("pid_1234_luid_0x00000000_0x0001379d_phys_0_eng_0_engtype_3D", nv), "intel adapter");
+            Assert.False(GpuMeter.Matches(null, nv), "null");
+            Assert.False(GpuMeter.Matches("", nv), "empty");
+        }
+        [Test] public static void Nvml_milliwatts_become_watts_and_absurd_values_are_dropped()
+        {
+            Assert.Near(6.13, Nvml.Watts(6130).Value, 1e-9, "6130 mW");
+            Assert.Near(0, Nvml.Watts(0).Value, 0, "zero");
+            Assert.Null(Nvml.Watts(749673), "the garbage first reading seen after init");
+        }
+    }
+
     static class BatteryTests
     {
         static BatteryReading R(bool online, bool charging, bool discharging, long cr, long dr, long rem, long full)
@@ -271,6 +294,33 @@ namespace BatteryWatts.Tests
             Assert.Equal(TrayDisplay.Red, d.BottomColor, "red");
             Assert.Equal("In: 6.3 W | Out: 22.5 W (CPU only) | 50%", d.Tooltip, "tooltip");
         }
+        [Test] public static void Plugged_in_red_adds_the_gpu_power()
+        {
+            TrayDisplay d = TrayDisplay.Compose(Bat(true, 6.313, 0), 22.46, 40.0, T, En);
+            Assert.Equal("62.5", d.Bottom, "cpu + gpu");
+            Assert.False(d.BottomIsWholePc, "not whole pc");
+            Assert.Equal("In: 6.3 W | Out: 62.5 W (CPU+GPU) | 50%", d.Tooltip, "tooltip");
+        }
+        [Test] public static void Idle_gpu_still_says_cpu_plus_gpu()
+        {
+            TrayDisplay d = TrayDisplay.Compose(Bat(true, 1, 0), 10, 0, T, En);
+            Assert.Equal("10.0", d.Bottom, "bottom");
+            Assert.True(d.Tooltip.Contains("(CPU+GPU)"), "label");
+        }
+        [Test] public static void Without_a_gpu_reading_it_is_cpu_only()
+        {
+            TrayDisplay d = TrayDisplay.Compose(Bat(true, 1, 0), 10, null, T, En);
+            Assert.True(d.Tooltip.Contains("(CPU only)"), "label");
+            d = TrayDisplay.Compose(Bat(true, 1, 0), 10, -1, T, En);
+            Assert.True(d.Tooltip.Contains("(CPU only)"), "negative gpu ignored");
+        }
+        [Test] public static void Gpu_is_never_added_to_the_whole_pc_figure_or_shown_without_cpu()
+        {
+            TrayDisplay d = TrayDisplay.Compose(Bat(false, 0, 12.5), 30, 40, T, En);
+            Assert.Equal("12.5", d.Bottom, "battery discharge already includes the gpu");
+            d = TrayDisplay.Compose(Bat(true, 1, 0), null, 40, T, En);
+            Assert.Equal("--", d.Bottom, "no cpu meter: measuring");
+        }
         [Test] public static void Plugged_in_without_cpu_meter_shows_dashes()
         {
             TrayDisplay d = TrayDisplay.Compose(Bat(true, 5, 0), null, T, En);
@@ -294,7 +344,7 @@ namespace BatteryWatts.Tests
                 foreach (CultureInfo c in new[] { En, Br })
                     foreach (bool online in new[] { true, false })
                     {
-                        TrayDisplay d = TrayDisplay.Compose(Bat(online, 999.9, 999.9), 999.9, Strings.For(code), c);
+                        TrayDisplay d = TrayDisplay.Compose(Bat(online, 999.9, 999.9), 999.9, 999.9, Strings.For(code), c);
                         Assert.True(d.Tooltip.Length <= TrayDisplay.TooltipMax, code + "/" + c.Name + ": " + d.Tooltip.Length + " chars");
                     }
         }
@@ -644,6 +694,95 @@ namespace BatteryWatts.Tests
         }
     }
 
+    static class GpuMeterPlumbingTests
+    {
+        // Processor counters stand in for "GPU Engine": every machine has them, and the
+        // _Total instance is always busy, while no instance contains "nothing-matches".
+        const string Busy = @"\Processor(*)\% Processor Time";
+
+        // Keeps the processor busy so _Total is surely above zero at the next read.
+        static void Spin()
+        {
+            DateTime until = DateTime.UtcNow.AddMilliseconds(200);
+            while (DateTime.UtcNow < until) { }
+        }
+
+        [Test] public static void Unavailable_without_nvidia_adapters_nvml_or_counter()
+        {
+            int calls = 0;
+            Func<double?> power = delegate { calls++; return 5; };
+            Assert.False(new GpuMeter(Busy, new string[0], true, power).Available, "no nvidia adapter");
+            Assert.False(new GpuMeter(Busy, new[] { "_total" }, false, power).Available, "no nvml.dll");
+            GpuMeter missing = new GpuMeter(@"\No Such Counter Set(*)\Nothing", new[] { "_total" }, true, power);
+            Assert.False(missing.Available, "no counter");
+            Assert.True(missing.Read() == null, "read");
+            Assert.Equal(0, calls, "nvml never asked");
+        }
+        [Test] public static void Busy_adapter_is_read_through_nvml()
+        {
+            int calls = 0;
+            GpuMeter m = new GpuMeter(Busy, new[] { "_total" }, true, delegate { calls++; return 42.5; });
+            Assert.True(m.Available, "available");
+            Spin();
+            Assert.Near(42.5, m.Read().Value, 0, "watts from nvml");
+            Assert.Equal(1, calls, "asked once");
+        }
+        [Test] public static void A_single_failed_nvml_reading_repeats_the_last_good_one()
+        {
+            Queue<double?> answers = new Queue<double?>(new double?[] { 30, null, null, 20 });
+            GpuMeter m = new GpuMeter(Busy, new[] { "_total" }, true, delegate { return answers.Dequeue(); });
+            Spin(); Assert.Near(30, m.Read().Value, 0, "good");
+            Spin(); Assert.Near(30, m.Read().Value, 0, "one failure: previous value");
+            Spin(); Assert.True(m.Read() == null, "two failures in a row: unknown");
+            Spin(); Assert.Near(20, m.Read().Value, 0, "recovers");
+        }
+        [Test] public static void Idle_adapter_reads_zero_without_waking_the_gpu()
+        {
+            int calls = 0;
+            GpuMeter m = new GpuMeter(Busy, new[] { "nothing-matches" }, true, delegate { calls++; return 42.5; });
+            Thread.Sleep(200);
+            Assert.Near(0, m.Read().Value, 0, "idle is 0 W");
+            Assert.Equal(0, calls, "nvml not asked");
+        }
+        [Test] public static void Nvidia_adapters_are_found_in_the_directx_registry()
+        {
+            using (TestEnv env = new TestEnv())
+            {
+                Assert.Equal(0, GpuMeter.NvidiaLuids(env.Hive).Length, "no DirectX key");
+                using (Microsoft.Win32.RegistryKey dx = env.Hive.CreateSubKey(GpuMeter.DirectXKey))
+                {
+                    Action<string, int, long> add = delegate (string name, int vendor, long luid)
+                    {
+                        using (Microsoft.Win32.RegistryKey k = dx.CreateSubKey(name))
+                        {
+                            k.SetValue("VendorId", vendor, Microsoft.Win32.RegistryValueKind.DWord);
+                            k.SetValue("AdapterLuid", luid, Microsoft.Win32.RegistryValueKind.QWord);
+                        }
+                    };
+                    add("{a}", 0x8086, 0x1379D);
+                    add("{b}", 0x10DE, 0x13BA4);
+                    add("{c}", 0x10DE, 0x13BA4);   // duplicate entry
+                    dx.CreateSubKey("{d}").Dispose();   // no values
+                }
+                string[] got = GpuMeter.NvidiaLuids(env.Hive);
+                Assert.Equal(1, got.Length, "one nvidia adapter");
+                Assert.Equal("luid_0x00000000_0x00013BA4", got[0], "luid");
+            }
+        }
+        [Test] public static void Nvml_never_throws()
+        {
+            // No NVIDIA driver (CI): null, and every later call gives up at once. With one: watts.
+            double? w = Nvml.ReadWatts();
+            Assert.True(w == null || (w.Value >= 0 && w.Value < Nvml.MaxWatts), "nvml " + w);
+            Nvml.ReadWatts();
+        }
+        [Test] public static void Default_meter_constructs_on_any_machine()
+        {
+            new GpuMeter().Read();   // null without NVIDIA; 0 or watts with it. Must not throw.
+            new SystemPowerSource().ReadGpu();
+        }
+    }
+
     static class BatteryDriverTests
     {
         static readonly Guid DiskInterface = new Guid("53F56307-B6BF-11D0-94F2-00A0C91EFB8B");
@@ -702,10 +841,12 @@ namespace BatteryWatts.Tests
     class FakePower : IPowerSource
     {
         public BatteryInfo Battery = new BatteryInfo { Present = true, Online = true, InW = 6.3, Remaining = 50, Full = 100 };
-        public double? Cpu = 12.5;
+        public double? Cpu = 12.5, Gpu = null;
+        public int GpuReads;
         public bool Throw;
         public BatteryInfo ReadBattery() { if (Throw) throw new InvalidOperationException("boom"); return Battery; }
         public double? ReadCpu() { return Cpu; }
+        public double? ReadGpu() { GpuReads++; return Gpu; }
     }
 
     static class ProgramTests
@@ -767,6 +908,24 @@ namespace BatteryWatts.Tests
                     Assert.True(app.tray.Icon != null, "icon drawn");
                     Assert.Equal(TrayDisplay.Watts(12.5, CultureInfo.CurrentCulture), app.lastDisplay.Bottom, "cpu number shown");
                     Assert.Equal(TrayDisplay.Watts(6.3, CultureInfo.CurrentCulture), app.lastDisplay.Top, "charge number shown");
+                }
+                finally { app.ExitThread(); }
+            }
+        }
+        [Test] public static void Plugged_in_adds_the_gpu_and_on_battery_does_not_read_it()
+        {
+            using (new TestEnv())
+            {
+                FakePower p = new FakePower { Gpu = 30 };
+                TrayApp app = NewApp(p, Unique());
+                try
+                {
+                    Assert.Equal(TrayDisplay.Watts(42.5, CultureInfo.CurrentCulture), app.lastDisplay.Bottom, "cpu + gpu");
+                    p.Battery = new BatteryInfo { Present = true, Online = false, OutW = 15, Remaining = 50, Full = 100 };
+                    int reads = p.GpuReads;
+                    app.UpdateTray();
+                    Assert.Equal(TrayDisplay.Watts(15, CultureInfo.CurrentCulture), app.lastDisplay.Bottom, "whole pc");
+                    Assert.Equal(reads, p.GpuReads, "gpu not read on battery");
                 }
                 finally { app.ExitThread(); }
             }
@@ -1022,6 +1181,23 @@ namespace BatteryWatts.Tests
             double? w = m.Read();
             Assert.True(w.HasValue, "second reading has a value");
             Assert.True(w.Value >= 0 && w.Value < 500, "cpu watts " + w);
+        }
+
+        [Test, Integration] public static void Real_nvidia_gpu_gives_sane_watts()
+        {
+            if (!Nvml.Installed || GpuMeter.NvidiaLuids(Microsoft.Win32.Registry.LocalMachine).Length == 0)
+                Assert.Skip("no NVIDIA GPU on this machine");
+            // Asks NVML directly (this wakes the GPU, which is fine in a test).
+            // A reading can fail while the GPU wakes up: allow a few tries.
+            double? w = null;
+            for (int i = 0; i < 5 && !w.HasValue; i++) { w = Nvml.ReadWatts(); if (!w.HasValue) Thread.Sleep(500); }
+            Assert.True(w.HasValue, "nvml reading");
+            Assert.True(w.Value >= 0 && w.Value < Nvml.MaxWatts, "gpu watts " + w);
+            GpuMeter m = new GpuMeter();
+            Assert.True(m.Available, "meter available");
+            Thread.Sleep(500);
+            double? gated = m.Read();
+            Assert.True(gated.HasValue && gated.Value >= 0 && gated.Value < Nvml.MaxWatts, "gated reading " + gated);
         }
 
         // Regression test: the WMI-based reader leaked handles (~12 per update) and native memory.

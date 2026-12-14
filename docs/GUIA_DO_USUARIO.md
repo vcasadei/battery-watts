@@ -57,9 +57,9 @@ Este é o ponto mais importante:
 | Situação | Número vermelho | Precisão |
 |---|---|---|
 | **Na bateria** (fora da tomada) | Consumo do **laptop inteiro** | Exato: é o que a própria bateria informa |
-| **Na tomada** | Consumo **só do processador** | O total real é maior: tela, SSD, Wi-Fi, USB etc. ficam de fora |
+| **Na tomada** | Consumo do **processador**, mais a **placa de vídeo NVIDIA** se o laptop tiver uma (dica: *CPU+GPU*) | O total real é maior: tela, SSD, Wi-Fi, USB etc. ficam de fora |
 
-O Windows não mede o consumo do laptop inteiro enquanto o carregador está ligado, então o processador é o melhor dado disponível.
+O Windows não mede o consumo do laptop inteiro enquanto o carregador está ligado, então o processador e a placa de vídeo são os melhores dados disponíveis. Quando a placa NVIDIA não tem nada para fazer, ela fica desligada e conta como 0 W.
 
 ### Situações comuns
 
@@ -127,4 +127,4 @@ Programas novos e sem assinatura às vezes são sinalizados. Você pode compilar
 
 ## 9. Privacidade
 
-O Battery Watts não acessa a internet, não coleta dados e não envia nada para lugar nenhum. Ele só lê do Windows os valores de energia da bateria e do processador, e grava o próprio arquivo de configurações.
+O Battery Watts não acessa a internet, não coleta dados e não envia nada para lugar nenhum. Ele só lê do Windows os valores de energia da bateria, do processador e da placa de vídeo, e grava o próprio arquivo de configurações.
