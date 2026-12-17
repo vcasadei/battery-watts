@@ -519,6 +519,7 @@ namespace BatteryWatts.Tests
     {
         const string TestRoot = @"Software\BatteryWatts.Tests";
         readonly string oldDir = AppPaths.SettingsDir, oldExe = AppPaths.ExePath;
+        readonly bool oldPackaged = AppPaths.Packaged;
         readonly Microsoft.Win32.RegistryKey oldHive = AppPaths.UserHive;
         public readonly string Dir, KeyName;
         public readonly Microsoft.Win32.RegistryKey Hive;
@@ -543,7 +544,7 @@ namespace BatteryWatts.Tests
 
         public void Dispose()
         {
-            AppPaths.SettingsDir = oldDir; AppPaths.UserHive = oldHive; AppPaths.ExePath = oldExe;
+            AppPaths.SettingsDir = oldDir; AppPaths.UserHive = oldHive; AppPaths.ExePath = oldExe; AppPaths.Packaged = oldPackaged;
             Hive.Dispose();
             Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(KeyName, false);
             if (System.IO.Directory.Exists(Dir)) System.IO.Directory.Delete(Dir, true);
@@ -658,6 +659,17 @@ namespace BatteryWatts.Tests
                     sec.RemoveAccessRule(deny);
                     mine.SetAccessControl(sec);
                 }
+            }
+        }
+        [Test] public static void Store_build_never_writes_the_tray_entry()
+        {
+            using (TestEnv env = new TestEnv())
+            using (Microsoft.Win32.RegistryKey mine = env.AddTrayEntry("mine", AppPaths.ExePath))
+            {
+                AppPaths.Packaged = true;
+                Assert.False(TrayVisibility.Supported, "not supported when packaged");
+                Assert.False(TrayVisibility.Apply(true), "apply does nothing");
+                Assert.True(mine.GetValue("IsPromoted") == null, "entry untouched");
             }
         }
         [Test] public static void Root_without_this_app_returns_false()
@@ -1103,6 +1115,27 @@ namespace BatteryWatts.Tests
                     Assert.True(f.chkStartup.Checked, "startup from registry");
                     Assert.False(f.chkAlwaysShow.Checked, "always show");
                     Assert.True(f.StartWithWindows, "exposed");
+                }
+            }
+        }
+        [Test] public static void Store_build_links_to_the_taskbar_settings_instead_of_the_checkbox()
+        {
+            using (new TestEnv())
+            {
+                AppPaths.Packaged = true;
+                using (SettingsForm f = Open(new Settings { Language = "pt", AlwaysShow = false }))
+                {
+                    string opened = null;
+                    f.OpenUri = delegate (string uri) { opened = uri; };
+                    Assert.True(f.lnkTaskbar.Parent != null, "link on the form");
+                    Assert.True(f.chkAlwaysShow.Parent == null, "checkbox not on the form");
+                    Assert.Equal(Strings.For("pt").ShowOnTaskbar, f.lnkTaskbar.Text, "link text");
+                    typeof(LinkLabel).GetMethod("OnLinkClicked", BindingFlags.NonPublic | BindingFlags.Instance)
+                        .Invoke(f.lnkTaskbar, new object[] { new LinkLabelLinkClickedEventArgs(f.lnkTaskbar.Links[0]) });
+                    Assert.Equal(SettingsForm.TaskbarSettingsUri, opened, "opens taskbar settings");
+                    f.Show();   // buttons only click while visible
+                    f.btnSave.PerformClick();
+                    Assert.False(f.Result.AlwaysShow, "saved value kept");
                 }
             }
         }

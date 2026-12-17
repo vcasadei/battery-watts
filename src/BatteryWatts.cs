@@ -25,8 +25,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Shows battery charge and power draw in watts in the Windows tray")]
 [assembly: AssemblyProduct("Battery Watts")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Vitor Casadei - MIT License")]
-[assembly: AssemblyVersion("1.0.5.0")]
-[assembly: AssemblyFileVersion("1.0.5.0")]
+[assembly: AssemblyVersion("1.0.6.0")]
+[assembly: AssemblyFileVersion("1.0.6.0")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("BatteryWatts.Tests")]
 
 namespace BatteryWatts
@@ -160,7 +160,7 @@ namespace BatteryWatts
     class Strings
     {
         public string Settings, Exit, In, Out, Whole, Cpu, CpuGpu, Measuring, NoBattery, Error;
-        public string SettingsTitle, Language, Automatic, StartWithWindows, AlwaysShow, UpdateEvery, Seconds, Save, Cancel, Info;
+        public string SettingsTitle, Language, Automatic, StartWithWindows, AlwaysShow, ShowOnTaskbar, UpdateEvery, Seconds, Save, Cancel, Info;
 
         public static readonly string[] Codes = { "auto", "en", "pt", "es" };
         public static readonly string[] NativeNames = { null, "English", "Português", "Español" };
@@ -186,7 +186,7 @@ namespace BatteryWatts
                     In = "Entrando", Out = "Gastando", Whole = "PC inteiro", Cpu = "só CPU", CpuGpu = "CPU+GPU", Measuring = "medindo",
                     NoBattery = "Nenhuma bateria encontrada", Error = "Erro ao ler a bateria",
                     SettingsTitle = "Battery Watts - Configurações", Language = "Idioma:", Automatic = "Automático (Windows)",
-                    StartWithWindows = "Iniciar com o Windows", AlwaysShow = "Sempre mostrar o ícone na barra de tarefas", UpdateEvery = "Atualizar a cada:", Seconds = "{0} s",
+                    StartWithWindows = "Iniciar com o Windows", AlwaysShow = "Sempre mostrar o ícone na barra de tarefas", ShowOnTaskbar = "Mostrar o ícone na barra de tarefas...", UpdateEvery = "Atualizar a cada:", Seconds = "{0} s",
                     Save = "Salvar", Cancel = "Cancelar",
                     Info = "Verde (em cima): watts entrando na bateria.\nVermelho (embaixo): watts sendo gastos. Na bateria é o PC inteiro; na tomada é o processador mais a placa de vídeo NVIDIA, se houver." };
                 case "es": return new Strings {
@@ -194,7 +194,7 @@ namespace BatteryWatts
                     In = "Entrando", Out = "Consumo", Whole = "todo el PC", Cpu = "solo CPU", CpuGpu = "CPU+GPU", Measuring = "midiendo",
                     NoBattery = "No se encontró batería", Error = "Error al leer la batería",
                     SettingsTitle = "Battery Watts - Configuración", Language = "Idioma:", Automatic = "Automático (Windows)",
-                    StartWithWindows = "Iniciar con Windows", AlwaysShow = "Mostrar siempre el icono en la barra de tareas", UpdateEvery = "Actualizar cada:", Seconds = "{0} s",
+                    StartWithWindows = "Iniciar con Windows", AlwaysShow = "Mostrar siempre el icono en la barra de tareas", ShowOnTaskbar = "Mostrar el icono en la barra de tareas...", UpdateEvery = "Actualizar cada:", Seconds = "{0} s",
                     Save = "Guardar", Cancel = "Cancelar",
                     Info = "Verde (arriba): vatios que entran en la batería.\nRojo (abajo): vatios consumidos. Con batería es todo el PC; enchufado es el procesador más la tarjeta gráfica NVIDIA, si la hay." };
                 default: return new Strings {
@@ -202,7 +202,7 @@ namespace BatteryWatts
                     In = "In", Out = "Out", Whole = "whole PC", Cpu = "CPU only", CpuGpu = "CPU+GPU", Measuring = "measuring",
                     NoBattery = "No battery found", Error = "Could not read the battery",
                     SettingsTitle = "Battery Watts - Settings", Language = "Language:", Automatic = "Automatic (Windows)",
-                    StartWithWindows = "Start with Windows", AlwaysShow = "Always show the icon on the taskbar", UpdateEvery = "Update every:", Seconds = "{0} s",
+                    StartWithWindows = "Start with Windows", AlwaysShow = "Always show the icon on the taskbar", ShowOnTaskbar = "Show the icon on the taskbar...", UpdateEvery = "Update every:", Seconds = "{0} s",
                     Save = "Save", Cancel = "Cancel",
                     Info = "Green (top): watts going into the battery.\nRed (bottom): watts being used. On battery it is the whole PC; plugged in it is the CPU plus the NVIDIA graphics card, if there is one." };
             }
@@ -298,14 +298,22 @@ namespace BatteryWatts
     {
         internal const string Root = @"Control Panel\NotifyIconSettings";
 
+        // Not in the Store (MSIX) build: Windows sends a packaged app's HKCU writes to a private
+        // copy of the registry, which Explorer never reads. That build links to the taskbar
+        // settings page instead (SettingsForm.lnkTaskbar).
         public static bool Supported
         {
-            get { using (RegistryKey k = AppPaths.UserHive.OpenSubKey(Root)) return k != null; }
+            get
+            {
+                if (AppPaths.Packaged) return false;
+                using (RegistryKey k = AppPaths.UserHive.OpenSubKey(Root)) return k != null;
+            }
         }
 
         // Returns true if this app's entry was found (and updated if needed).
         public static bool Apply(bool show)
         {
+            if (AppPaths.Packaged) return false;
             using (RegistryKey root = AppPaths.UserHive.OpenSubKey(Root))
             {
                 if (root == null) return false;
@@ -1098,6 +1106,10 @@ namespace BatteryWatts
         internal readonly ComboBox cbLanguage = new ComboBox(), cbInterval = new ComboBox();
         internal readonly CheckBox chkStartup = new CheckBox(), chkAlwaysShow = new CheckBox();
         internal readonly Button btnSave = new Button(), btnCancel = new Button();
+        // Store build only, in place of chkAlwaysShow (see TrayVisibility.Supported).
+        internal readonly LinkLabel lnkTaskbar = new LinkLabel();
+        internal const string TaskbarSettingsUri = "ms-settings:taskbar";
+        internal Action<string> OpenUri = delegate (string uri) { System.Diagnostics.Process.Start(uri); };
 
         public Settings Result { get; private set; }
         public bool StartWithWindows { get { return chkStartup.Checked; } }
@@ -1121,6 +1133,9 @@ namespace BatteryWatts
             chkStartup.AutoSize = true;
             chkAlwaysShow.AutoSize = true;
             chkAlwaysShow.Visible = TrayVisibility.Supported;   // Windows 11 only
+            lnkTaskbar.AutoSize = true;
+            lnkTaskbar.Margin = new Padding(3, 6, 3, 3);
+            lnkTaskbar.LinkClicked += delegate { OpenUri(TaskbarSettingsUri); };
             lblInfo.AutoSize = true; lblInfo.MaximumSize = new Size(360, 0);
             lblInfo.ForeColor = SystemColors.GrayText;
             lblInfo.Margin = new Padding(3, 12, 3, 3);
@@ -1132,7 +1147,8 @@ namespace BatteryWatts
             grid.Controls.Add(lblLanguage, 0, 0); grid.Controls.Add(cbLanguage, 1, 0);
             grid.Controls.Add(lblInterval, 0, 1); grid.Controls.Add(cbInterval, 1, 1);
             grid.Controls.Add(chkStartup, 0, 2); grid.SetColumnSpan(chkStartup, 2);
-            grid.Controls.Add(chkAlwaysShow, 0, 3); grid.SetColumnSpan(chkAlwaysShow, 2);
+            Control trayRow = AppPaths.Packaged ? (Control)lnkTaskbar : chkAlwaysShow;
+            grid.Controls.Add(trayRow, 0, 3); grid.SetColumnSpan(trayRow, 2);
             grid.Controls.Add(lblInfo, 0, 4); grid.SetColumnSpan(lblInfo, 2);
             FlowLayoutPanel buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 8, 0, 0) };
             buttons.Controls.Add(btnCancel); buttons.Controls.Add(btnSave);
@@ -1195,6 +1211,7 @@ namespace BatteryWatts
             lblInterval.Text = t.UpdateEvery;
             chkStartup.Text = t.StartWithWindows;
             chkAlwaysShow.Text = t.AlwaysShow;
+            lnkTaskbar.Text = t.ShowOnTaskbar;
             lblInfo.Text = t.Info;
             btnSave.Text = t.Save;
             btnCancel.Text = t.Cancel;
