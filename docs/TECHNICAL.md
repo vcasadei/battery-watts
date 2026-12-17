@@ -42,7 +42,9 @@ battery-watts/
 │  └─ make-art.ps1           draws the logo: icon, logo.png, social-preview.png, Store tiles
 ├─ packaging/
 │  ├─ AppxManifest.xml       MSIX manifest for the Microsoft Store build
-│  └─ images/                Store tiles (made by make-art.ps1)
+│  ├─ images/                Store tiles (made by make-art.ps1)
+│  ├─ make-screenshots.ps1   draws the Store screenshots (1920x1080) into store\screenshots\
+│  └─ store/                 Store listing texts (listing.md), settings-window captures, screenshots
 ├─ docs/                     user guides (EN / PT-BR) and this document
 ├─ .github/workflows/        CI: build, test, attach exe to releases
 ├─ build.ps1                 builds dist\BatteryWatts.exe
