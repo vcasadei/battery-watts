@@ -21,12 +21,18 @@ jobs:
         shell: powershell
         run: .\coverage.ps1 -UnitOnly
 
-      - name: Upload exe and coverage report as build artifacts
+      # Microsoft Store package (unsigned: the Store signs it). Uploaded by hand in Partner Center.
+      - name: Build the MSIX package
+        shell: powershell
+        run: .\make-msix.ps1 -NoBuild
+
+      - name: Upload exe, MSIX and coverage report as build artifacts
         uses: actions/upload-artifact@v7
         with:
           name: BatteryWatts
           path: |
             dist/BatteryWatts.exe
+            dist/BatteryWatts.msix
             dist/coverage.xml
             dist/coverage.json
 

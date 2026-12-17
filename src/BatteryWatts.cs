@@ -25,8 +25,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Shows battery charge and power draw in watts in the Windows tray")]
 [assembly: AssemblyProduct("Battery Watts")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Vitor Casadei - MIT License")]
-[assembly: AssemblyVersion("1.0.4.0")]
-[assembly: AssemblyFileVersion("1.0.4.0")]
+[assembly: AssemblyVersion("1.0.5.0")]
+[assembly: AssemblyFileVersion("1.0.5.0")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("BatteryWatts.Tests")]
 
 namespace BatteryWatts
@@ -79,6 +79,81 @@ namespace BatteryWatts
         internal static string SettingsDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BatteryWatts");
         internal static RegistryKey UserHive = Registry.CurrentUser;
         internal static string ExePath = Application.ExecutablePath;
+        // True when installed from the Microsoft Store (MSIX); tests always run unpackaged.
+        internal static bool Packaged = PackagedStartup.IsPackaged();
+    }
+
+    // ------------------------------------- start with Windows, MSIX (Store) build
+    // Inside an MSIX package, writes to HKCU\...\Run are virtualized and Windows ignores them, so the
+    // packaged app uses the StartupTask declared in packaging\AppxManifest.xml instead. The WinRT
+    // types live in methods of their own (never inlined), so the plain exe never loads them.
+    static class PackagedStartup
+    {
+        internal const string TaskId = "BatteryWattsStartup";
+        const int AppModelErrorNoPackage = 15700;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetCurrentPackageFullName(ref int length, System.Text.StringBuilder name);
+
+        public static bool IsPackaged()
+        {
+            try { int len = 0; return GetCurrentPackageFullName(ref len, null) != AppModelErrorNoPackage; }
+            catch (EntryPointNotFoundException) { return false; }   // Windows 7
+        }
+
+        // A WinRT failure (missing task, policy) never reaches the UI: it reads as "off".
+        [ExcludeFromCodeCoverage]
+        public static bool Get()
+        {
+            try { return GetState(); }
+            catch (Exception) { return false; }
+        }
+
+        [ExcludeFromCodeCoverage]
+        public static void Set(bool on)
+        {
+            try { SetState(on); }
+            catch (Exception) { }
+        }
+
+        [ExcludeFromCodeCoverage]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static bool GetState()
+        {
+            Windows.ApplicationModel.StartupTaskState s = Task().State;
+            return s == Windows.ApplicationModel.StartupTaskState.Enabled || s == Windows.ApplicationModel.StartupTaskState.EnabledByPolicy;
+        }
+
+        // Turning it on after the user disabled it in Task Manager / Settings is not allowed by
+        // Windows: the Startup apps settings page is opened so the user can turn it back on there.
+        [ExcludeFromCodeCoverage]
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static void SetState(bool on)
+        {
+            Windows.ApplicationModel.StartupTask t = Task();
+            if (!on) { t.Disable(); return; }
+            if (t.State == Windows.ApplicationModel.StartupTaskState.DisabledByUser)
+            {
+                System.Diagnostics.Process.Start("ms-settings:startupapps");
+                return;
+            }
+            Wait(t.RequestEnableAsync());
+        }
+
+        [ExcludeFromCodeCoverage]
+        static Windows.ApplicationModel.StartupTask Task()
+        {
+            return Wait(Windows.ApplicationModel.StartupTask.GetAsync(TaskId));
+        }
+
+        // Blocks on a WinRT async call (they finish in milliseconds here) without the
+        // System.Runtime.WindowsRuntime awaiter, which csc 4.x cannot use.
+        [ExcludeFromCodeCoverage]
+        static T Wait<T>(Windows.Foundation.IAsyncOperation<T> op)
+        {
+            while (op.Status == Windows.Foundation.AsyncStatus.Started) Thread.Sleep(5);
+            return op.GetResults();
+        }
     }
 
     // ------------------------------------------------------------------ texts
@@ -193,11 +268,13 @@ namespace BatteryWatts
         {
             get
             {
+                if (AppPaths.Packaged) return PackagedStartup.Get();
                 using (RegistryKey k = AppPaths.UserHive.OpenSubKey(RunKey))
                     return k != null && k.GetValue(RunValue) != null;
             }
             set
             {
+                if (AppPaths.Packaged) { PackagedStartup.Set(value); return; }
                 using (RegistryKey k = AppPaths.UserHive.CreateSubKey(RunKey))
                 {
                     if (value) k.SetValue(RunValue, "\"" + AppPaths.ExePath + "\"");
@@ -206,10 +283,10 @@ namespace BatteryWatts
             }
         }
 
-        // Keeps the startup entry pointing at this exe if the user moved it.
+        // Keeps the startup entry pointing at this exe if the user moved it (a packaged app can't move).
         public static void RefreshStartupPath()
         {
-            if (StartWithWindows) StartWithWindows = true;
+            if (!AppPaths.Packaged && StartWithWindows) StartWithWindows = true;
         }
     }
 

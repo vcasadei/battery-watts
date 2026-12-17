@@ -3,3 +3,5 @@
 *.manifest text eol=crlf
 *.md       text eol=lf
 *.ico      binary
+*.xml      text eol=crlf
+*.png      binary

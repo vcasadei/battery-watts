@@ -2,6 +2,7 @@
 #   assets\BatteryWatts.ico            app icon (exe, taskbar, settings window, shortcuts)
 #   docs\images\logo.png               256 px logo for the README
 #   docs\images\social-preview.png     1280x640 image for GitHub's "Social preview" setting
+#   packaging\images\*.png             tiles for the Microsoft Store (MSIX) package
 # assets\logo.svg is the same drawing as a vector (keep the two in step).
 #   powershell -ExecutionPolicy Bypass -File .\assets\make-art.ps1
 $ErrorActionPreference = 'Stop'
@@ -123,9 +124,28 @@ function Write-SocialPreview([string]$path) {
     $bmp.Dispose()
 }
 
+# ---- MSIX (Microsoft Store) tiles: transparent canvas, logo centered at $scale of the height ----
+function Write-Tile([string]$path, [int]$w, [int]$h, [double]$scale) {
+    $bmp = New-Object System.Drawing.Bitmap $w, $h
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.Clear([System.Drawing.Color]::Transparent)
+    $s = [single]([math]::Round($h * $scale))
+    Draw-Logo $g (($w - $s) / 2) (($h - $s) / 2) $s
+    $g.Dispose()
+    $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+}
+
 $images = Join-Path $root 'docs\images'
 New-Item -ItemType Directory -Force $images | Out-Null
 Write-Icon (Join-Path $root 'assets\BatteryWatts.ico')
 $logo = New-LogoBitmap 256; $logo.Save((Join-Path $images 'logo.png'), [System.Drawing.Imaging.ImageFormat]::Png); $logo.Dispose()
 Write-SocialPreview (Join-Path $images 'social-preview.png')
-Write-Host 'Wrote assets\BatteryWatts.ico, docs\images\logo.png, docs\images\social-preview.png'
+
+$tiles = Join-Path $root 'packaging\images'
+New-Item -ItemType Directory -Force $tiles | Out-Null
+Write-Tile (Join-Path $tiles 'Square44x44Logo.png') 44 44 1.0
+Write-Tile (Join-Path $tiles 'StoreLogo.png') 50 50 1.0
+Write-Tile (Join-Path $tiles 'Square150x150Logo.png') 150 150 0.6
+Write-Tile (Join-Path $tiles 'Wide310x150Logo.png') 310 150 0.6
+Write-Host 'Wrote assets\BatteryWatts.ico, docs\images\logo.png, docs\images\social-preview.png, packaging\images\*.png'

@@ -39,12 +39,16 @@ battery-watts/
 ├─ assets/
 │  ├─ BatteryWatts.ico       app icon (made by make-art.ps1)
 │  ├─ logo.svg               the logo as a vector (README)
-│  └─ make-art.ps1           draws the logo: icon, logo.png, social-preview.png
+│  └─ make-art.ps1           draws the logo: icon, logo.png, social-preview.png, Store tiles
+├─ packaging/
+│  ├─ AppxManifest.xml       MSIX manifest for the Microsoft Store build
+│  └─ images/                Store tiles (made by make-art.ps1)
 ├─ docs/                     user guides (EN / PT-BR) and this document
 ├─ .github/workflows/        CI: build, test, attach exe to releases
 ├─ build.ps1                 builds dist\BatteryWatts.exe
 ├─ test.ps1                  builds and runs the tests
-└─ coverage.ps1              runs the tests under OpenCover, writes the coverage report and badge
+├─ coverage.ps1              runs the tests under OpenCover, writes the coverage report and badge
+└─ make-msix.ps1             packs dist\BatteryWatts.msix for the Microsoft Store
 ```
 
 ## 3. Architecture
@@ -191,6 +195,7 @@ The bitmap becomes an `HICON` via `Bitmap.GetHicon()`. Each update creates a new
 |---|---|---|
 | Settings | `%APPDATA%\BatteryWatts\settings.ini` | `language=auto\|en\|pt\|es`, `interval=1..60`, `alwaysshow=0\|1`. Unknown keys and invalid values are ignored. |
 | Start with Windows | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `BatteryWatts` | Quoted exe path. Rewritten at every start so moving the exe keeps it working. |
+| Start with Windows (Store build) | `StartupTask` `BatteryWattsStartup`, declared in `packaging/AppxManifest.xml` | Inside an MSIX package Windows ignores `HKCU\...\Run`, so `PackagedStartup` uses the WinRT `StartupTask` instead (packaged is detected with `GetCurrentPackageFullName`). Off by default. If the user disabled it in Task Manager, Windows does not let the app turn it back on, so the *Startup apps* settings page is opened instead. |
 | Always show on taskbar | `HKCU\Control Panel\NotifyIconSettings\<id>\IsPromoted` (DWORD) | **Windows 11 only, undocumented.** Windows creates the `<id>` key the first time the icon is shown, so the app retries every 2 s for up to a minute. The entry is matched by `ExecutablePath`, which may use a known-folder GUID prefix, so matching is by file name. Hidden in the settings dialog when the key does not exist (Windows 10). |
 | Manifest | `src/app.manifest` | `asInvoker` (never asks for admin), system DPI aware, Windows 10/11 compatibility GUID. |
 
@@ -232,7 +237,19 @@ Output: `dist\BatteryWatts.exe`.
 1. Runs `assets\make-art.ps1` if `assets\BatteryWatts.ico` is missing. That script draws the logo (green tile, white battery, bolt) with System.Drawing and writes the icon (16 to 64 px as 32-bit BMP entries, 256 px as PNG), `docs\images\logo.png` and `docs\images\social-preview.png`. `assets\logo.svg` is the same drawing as a vector; change both together.
 2. Compiles `src\BatteryWatts.cs` with `/target:winexe /optimize+ /codepage:65001`, the icon and the manifest, referencing `System`, `System.Drawing` and `System.Windows.Forms`.
 
+`build.ps1` also references `Windows.Foundation.winmd` and `Windows.ApplicationModel.winmd` from `%WINDIR%\System32\WinMetadata` and the `System.Runtime` facade from the .NET Framework GAC, for the `StartupTask` API of the Store build. Those types are only touched in non-inlined methods of `PackagedStartup`, so the plain exe never loads them.
+
 Because the compiler is the C# 5 one, avoid newer syntax: no string interpolation (`$"..."`), `?.`, `nameof`, expression-bodied members, `out var` or auto-property initializers.
+
+### Microsoft Store package (MSIX)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\make-msix.ps1
+```
+
+Output: `dist\BatteryWatts.msix` (unpacked layout in `dist\msix\`). The script builds the exe, copies it with `packaging\images\` and `packaging\AppxManifest.xml` (with `$VERSION$` replaced by the exe's file version, whose 4th part must be 0), then runs `makeappx pack`. `makeappx.exe` comes from an installed Windows SDK or, if there is none, from the `Microsoft.Windows.SDK.BuildTools` NuGet package, downloaded once into `tools\`.
+
+The package is not signed: the Store signs it with Microsoft's certificate during certification. The manifest's `Identity` `Name` and `Publisher` and the `PublisherDisplayName` must be the ones Partner Center shows under *Product identity*. To try the packaged app locally, turn on Developer Mode and run `Add-AppxPackage -Register dist\msix\AppxManifest.xml`.
 
 ## 9. Tests
 
@@ -313,11 +330,12 @@ The tray tests show real notification icons for a moment while they run.
 `.github/workflows/build.yml` runs on every push to `main`, every pull request and every `v*` tag, on `windows-latest`:
 
 1. `coverage.ps1 -UnitOnly`: builds, runs the unit tests under OpenCover (GitHub's machines have no battery).
-2. Uploads `BatteryWatts.exe` and the coverage report as build artifacts.
-3. On a push to `main`, force-pushes `coverage.json` to the `badges` branch for the README badge.
-4. On a `v*` tag, creates/updates the GitHub Release for that tag and attaches the exe and `coverage.json`, with release notes generated from the commits.
+2. `make-msix.ps1 -NoBuild`: packs `BatteryWatts.msix` for the Microsoft Store.
+3. Uploads `BatteryWatts.exe`, `BatteryWatts.msix` and the coverage report as build artifacts.
+4. On a push to `main`, force-pushes `coverage.json` to the `badges` branch for the README badge.
+5. On a `v*` tag, creates/updates the GitHub Release for that tag and attaches the exe and `coverage.json`, with release notes generated from the commits.
 
-To publish a version: update `AssemblyVersion` / `AssemblyFileVersion` in `src/BatteryWatts.cs`, commit, then `git tag v1.0.0` and `git push origin v1.0.0`.
+To publish a version: update `AssemblyVersion` / `AssemblyFileVersion` in `src/BatteryWatts.cs`, commit, then `git tag v1.0.0` and `git push origin v1.0.0`. For the Store, download `BatteryWatts.msix` from that run's artifacts and upload it in a new Partner Center submission.
 
 ## 11. Limitations and known issues
 

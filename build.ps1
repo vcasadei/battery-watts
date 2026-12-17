@@ -85,10 +85,18 @@ $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Force $dist | Out-Null
 $exe = Join-Path $dist 'BatteryWatts.exe'
 
+# WinRT (StartupTask, used only by the Microsoft Store build): the metadata that ships with
+# Windows 10/11 plus the System.Runtime facade from the .NET Framework GAC.
+$winmd = Join-Path $env:WINDIR 'System32\WinMetadata'
+$facade = Get-ChildItem (Join-Path $env:WINDIR 'Microsoft.NET\assembly\GAC_MSIL\System.Runtime\v4.0_4.0.0.0__*\System.Runtime.dll') |
+    Select-Object -First 1 -ExpandProperty FullName
+if (-not $facade) { throw 'System.Runtime.dll facade not found (.NET Framework 4.5+ is required).' }
+
 # /debug:pdbonly writes dist\BatteryWatts.pdb (needed by coverage.ps1); the exe is unchanged in behavior.
 & $csc /nologo /target:winexe /optimize+ /debug:pdbonly /codepage:65001 `
     "/win32icon:$icon" "/win32manifest:$(Join-Path $root 'src\app.manifest')" `
     /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll `
+    "/r:$facade" "/r:$winmd\Windows.Foundation.winmd" "/r:$winmd\Windows.ApplicationModel.winmd" `
     "/out:$exe" (Join-Path $root 'src\BatteryWatts.cs')
 if ($LASTEXITCODE -ne 0) { throw "Build failed (csc exit code $LASTEXITCODE)." }
 Write-Host "Built $exe ($([math]::Round((Get-Item $exe).Length / 1KB)) KB)"
