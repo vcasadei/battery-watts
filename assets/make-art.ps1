@@ -3,6 +3,7 @@
 #   docs\images\logo.png               256 px logo for the README
 #   docs\images\social-preview.png     1280x640 image for GitHub's "Social preview" setting
 #   packaging\images\*.png             tiles for the Microsoft Store (MSIX) package
+#   packaging\store\logos\*.png        Store listing art: 9:16 poster, 1:1 box art, 300/150/71 px tiles
 # assets\logo.svg is the same drawing as a vector (keep the two in step).
 #   powershell -ExecutionPolicy Bypass -File .\assets\make-art.ps1
 $ErrorActionPreference = 'Stop'
@@ -136,6 +137,40 @@ function Write-Tile([string]$path, [int]$w, [int]$h, [double]$scale) {
     $bmp.Dispose()
 }
 
+# ---- Store listing art (Partner Center > Store logos): dark background, logo, name ----
+# Text is the app name only, so one image serves every listing language.
+function Write-StoreArt([string]$path, [int]$w, [int]$h) {
+    $bmp = New-Object System.Drawing.Bitmap $w, $h
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.TextRenderingHint = 'AntiAliasGridFit'
+    $bg = New-Object System.Drawing.Drawing2D.LinearGradientBrush (New-Object System.Drawing.Point 0, 0), (New-Object System.Drawing.Point $w, $h), ([System.Drawing.Color]::FromArgb(15, 23, 42)), ([System.Drawing.Color]::FromArgb(30, 41, 59))
+    $g.FillRectangle($bg, 0, 0, $w, $h)
+    $logoSize = [single]([math]::Min($w, $h) * 0.5)
+    $nameFont = New-Object System.Drawing.Font 'Segoe UI Semibold', ([single]($w * 0.085)), ([System.Drawing.FontStyle]::Regular), ([System.Drawing.GraphicsUnit]::Pixel)
+    $nameSize = $g.MeasureString('Battery Watts', $nameFont)
+    $gap = $logoSize * 0.12
+    $top = ($h - ($logoSize + $gap + $nameSize.Height)) / 2
+    Draw-Logo $g (($w - $logoSize) / 2) $top $logoSize
+    $g.DrawString('Battery Watts', $nameFont, [System.Drawing.Brushes]::White, (($w - $nameSize.Width) / 2), ($top + $logoSize + $gap))
+    $g.Dispose()
+    $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+}
+
+# 16:9 "super hero" art: no product name allowed, and the Store lays its title and Install
+# button over the left side, so the logo sits on the right.
+function Write-HeroArt([string]$path, [int]$w, [int]$h) {
+    $bmp = New-Object System.Drawing.Bitmap $w, $h
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $bg = New-Object System.Drawing.Drawing2D.LinearGradientBrush (New-Object System.Drawing.Point 0, 0), (New-Object System.Drawing.Point $w, $h), ([System.Drawing.Color]::FromArgb(15, 23, 42)), ([System.Drawing.Color]::FromArgb(30, 41, 59))
+    $g.FillRectangle($bg, 0, 0, $w, $h)
+    $logoSize = [single]($h * 0.5)
+    Draw-Logo $g ($w * 0.72 - $logoSize / 2) (($h - $logoSize) / 2) $logoSize
+    $g.Dispose()
+    $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+}
+
 $images = Join-Path $root 'docs\images'
 New-Item -ItemType Directory -Force $images | Out-Null
 Write-Icon (Join-Path $root 'assets\BatteryWatts.ico')
@@ -148,4 +183,12 @@ Write-Tile (Join-Path $tiles 'Square44x44Logo.png') 44 44 1.0
 Write-Tile (Join-Path $tiles 'StoreLogo.png') 50 50 1.0
 Write-Tile (Join-Path $tiles 'Square150x150Logo.png') 150 150 0.6
 Write-Tile (Join-Path $tiles 'Wide310x150Logo.png') 310 150 0.6
-Write-Host 'Wrote assets\BatteryWatts.ico, docs\images\logo.png, docs\images\social-preview.png, packaging\images\*.png'
+$storeArt = Join-Path $root 'packaging\store\logos'
+New-Item -ItemType Directory -Force $storeArt | Out-Null
+Write-StoreArt (Join-Path $storeArt 'poster-1440x2160.png') 1440 2160
+Write-StoreArt (Join-Path $storeArt 'box-2160x2160.png') 2160 2160
+Write-HeroArt (Join-Path $storeArt 'hero-3840x2160.png') 3840 2160
+foreach ($s in 300, 150, 71) {
+    $logo = New-LogoBitmap $s; $logo.Save((Join-Path $storeArt "tile-${s}x${s}.png"), [System.Drawing.Imaging.ImageFormat]::Png); $logo.Dispose()
+}
+Write-Host 'Wrote assets\BatteryWatts.ico, docs\images\logo.png, docs\images\social-preview.png, packaging\images\*.png, packaging\store\logos\*.png'

@@ -15,6 +15,21 @@ in `screenshots/<language>/`, made by `../make-screenshots.ps1`.
 | Product declarations | Nothing to tick: no personal data, no in-app purchases, no ads |
 | System requirements | Minimum: Windows 10 version 1809, x64 or ARM64. Hardware: a laptop battery |
 
+## Store logos (same for every language)
+
+Made by `assets/make-art.ps1` in `logos/`:
+
+| Partner Center slot | File |
+|---|---|
+| 9:16 poster art (1440x2160) | `logos/poster-1440x2160.png` |
+| 1:1 box art (2160x2160) | `logos/box-2160x2160.png` |
+| App tile icon 1:1 (300x300) | `logos/tile-300x300.png` |
+| 1:1 (150x150) | `logos/tile-150x150.png` |
+| 1:1 (71x71) | `logos/tile-71x71.png` |
+| Windows and Xbox image: 16:9 super hero art (3840x2160, no product name) | `logos/hero-3840x2160.png` |
+
+Xbox images: leave empty (the package targets Windows.Desktop only).
+
 ## Age ratings (IARC questionnaire)
 
 Category: *Utility, productivity, communication or other*. Answer **No** to every question
@@ -23,10 +38,17 @@ Expected rating: 3+ / Livre.
 
 ## Submission options: restricted capability `runFullTrust`
 
-> Battery Watts is a desktop app (.NET Framework / Windows Forms) packaged with the Desktop Bridge.
-> It runs as a full-trust process to show a notification-area (tray) icon and to read the battery
-> driver (IOCTL_BATTERY_QUERY_STATUS), the Windows "Energy Meter" performance counters and the
-> NVIDIA NVML library. It does not access the network.
+```
+Battery Watts is a classic Win32 desktop app (.NET Framework 4.8, Windows Forms) packaged as MSIX with the Desktop Bridge. runFullTrust is required because the app's executable is a full-trust desktop process (EntryPoint="Windows.FullTrustApplication"); it is not a UWP app.
+
+What the app does: it shows a notification-area (system tray) icon with two live numbers, the watts going into the laptop battery and the watts being used. To get them it uses Win32 APIs that are not available to UWP/AppContainer apps:
+- the battery class driver, via SetupDi* and DeviceIoControl (IOCTL_BATTERY_QUERY_TAG / QUERY_INFORMATION / QUERY_STATUS), for charge and discharge rates;
+- the Windows "Energy Meter" performance counters (RAPL), for CPU power while plugged in;
+- NVIDIA's NVML library (nvml.dll from the NVIDIA driver, if present), for GPU power;
+- a Shell_NotifyIcon tray icon (Windows Forms NotifyIcon) and a small settings window.
+
+The app runs as the current user (asInvoker, no elevation), has no network access, collects no data, and only writes its settings file (in the package's AppData). "Start with Windows" uses the StartupTask declared in the manifest. Source code (MIT License): https://github.com/vcasadei/battery-watts
+```
 
 ---
 
