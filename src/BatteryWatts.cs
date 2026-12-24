@@ -25,8 +25,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("Shows battery charge and power draw in watts in the Windows tray")]
 [assembly: AssemblyProduct("Battery Watts")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Vitor Casadei - MIT License")]
-[assembly: AssemblyVersion("1.0.6.0")]
-[assembly: AssemblyFileVersion("1.0.6.0")]
+[assembly: AssemblyVersion("1.0.7.0")]
+[assembly: AssemblyFileVersion("1.0.7.0")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("BatteryWatts.Tests")]
 
 namespace BatteryWatts
@@ -867,7 +867,13 @@ namespace BatteryWatts
         public Color TopColor, BottomColor;
         public bool BottomIsWholePc;        // true: red = whole-system draw; false: CPU (+GPU) / unknown
 
-        public static string Watts(double w, CultureInfo culture) { return w.ToString("N1", culture); }
+        // One decimal, dropped from 100 W up: a fourth digit makes the icon text too small to read.
+        // The limit applies to the rounded value, so 99.95 shows "100" and not "100.0".
+        public static string Watts(double w, CultureInfo culture)
+        {
+            bool threeDigits = Math.Round(w, 1, MidpointRounding.AwayFromZero) >= 100;
+            return w.ToString(threeDigits ? "N0" : "N1", culture);
+        }
 
         public static string FitTooltip(string text)
         {

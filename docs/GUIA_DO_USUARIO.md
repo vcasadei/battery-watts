@@ -37,7 +37,7 @@ Num PC de mesa sem bateria ele abre, mas não há o que mostrar (o ícone fica `
 
 ## 3. Como ler o ícone
 
-O ícone mostra dois números, em watts, com uma casa decimal:
+O ícone mostra dois números, em watts, com uma casa decimal (sem ela a partir de 100 W, para os números continuarem legíveis):
 
 ![Battery Watts na barra de tarefas](images/tray.png)
 

@@ -37,7 +37,7 @@ Desktops without a battery can run it, but there is nothing to show (the icon re
 
 ## 3. Reading the icon
 
-The icon shows two numbers, in watts, with one decimal:
+The icon shows two numbers, in watts, with one decimal (none from 100 W up, to keep the digits readable):
 
 ![Battery Watts in the taskbar](images/tray.png)
 

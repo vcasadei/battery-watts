@@ -183,7 +183,7 @@ Decided by `TrayDisplay.Compose`:
 | Plugged in, no CPU meter | charge rate | `--` | *measuring* |
 | Exception while reading | `?` | `?` | *Could not read the battery* |
 
-Numbers use one decimal and the user's Windows number format (`6,3` in pt-BR, `6.3` in en-US). The tooltip is truncated to 63 characters, the `NotifyIcon.Text` limit on .NET Framework (longer text throws).
+Numbers use one decimal (none from 100 W up, so three digits stay readable in the icon) and the user's Windows number format (`6,3` in pt-BR, `6.3` in en-US). The tooltip is truncated to 63 characters, the `NotifyIcon.Text` limit on .NET Framework (longer text throws).
 
 ### Icon rendering
 

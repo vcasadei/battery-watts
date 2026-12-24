@@ -268,6 +268,17 @@ namespace BatteryWatts.Tests
             Assert.Equal("22.5", TrayDisplay.Watts(22.46, En), "rounding");
             Assert.Equal("0.0", TrayDisplay.Watts(0, En), "zero");
         }
+        [Test] public static void Watts_drop_the_decimal_from_100_up()
+        {
+            Assert.Equal("99.9", TrayDisplay.Watts(99.9, En), "below 100");
+            Assert.Equal("99.9", TrayDisplay.Watts(99.94, En), "rounds down to 99.9");
+            Assert.Equal("100", TrayDisplay.Watts(99.96, En), "rounds up to 100");
+            Assert.Equal("100", TrayDisplay.Watts(100, En), "exactly 100");
+            Assert.Equal("123", TrayDisplay.Watts(123.4, Br), "pt-BR");
+            TrayDisplay d = TrayDisplay.Compose(Bat(true, 104.6, 0), 80.0, 45.3, T, En);
+            Assert.Equal("105", d.Top, "green");
+            Assert.Equal("125", d.Bottom, "red");
+        }
         [Test] public static void No_battery_shows_gray_dashes()
         {
             TrayDisplay d = TrayDisplay.Compose(new BatteryInfo(), 10, T, En);
